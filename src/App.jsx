@@ -5,11 +5,46 @@ import { AdMob, RewardAdPluginEvents } from "@capacitor-community/admob";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { Capacitor } from "@capacitor/core";
 import { useChat, useVoice, ChatInline, VoiceMicButton, VoiceIndicator } from "./Chat";
+import { Haptics, ImpactStyle } from "@capacitor/haptics";
 
 // RevenueCat stub — replace with real @capgo/capacitor-purchases once RC key is set up
 const CapacitorPurchases = { setup: async () => {}, getCustomerInfo: async () => { throw new Error("RC not configured"); }, getOfferings: async () => { throw new Error("RC not configured"); }, purchasePackage: async () => { throw new Error("RC not configured"); }, restorePurchases: async () => { throw new Error("RC not configured"); } };
 
 const IS_NATIVE = Capacitor.isNativePlatform();
+
+// ─── Sound Effects (Web Audio API — no deps) ─────────────────────────────────
+const SFX = (() => {
+  let ctx = null;
+  const getCtx = () => { if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)(); return ctx; };
+  const play = (notes) => {
+    try {
+      const c = getCtx();
+      notes.forEach(([freq, start, dur, type = 'sine', gain = 0.22]) => {
+        const o = c.createOscillator(), g = c.createGain();
+        o.connect(g); g.connect(c.destination);
+        o.frequency.value = freq; o.type = type;
+        g.gain.setValueAtTime(gain, c.currentTime + start);
+        g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + start + dur);
+        o.start(c.currentTime + start); o.stop(c.currentTime + start + dur + 0.01);
+      });
+    } catch {}
+  };
+  return {
+    drop:      () => play([[320,0,0.08],[190,0.05,0.1]]),
+    clash:     () => play([[600,0,0.05],[900,0.04,0.05],[1200,0.08,0.09]]),
+    seven:     () => play([[80,0,0.35,'sawtooth',0.15],[130,0,0.35,'sawtooth',0.08]]),
+    show:      () => play([[523,0,0.1],[659,0.11,0.1],[784,0.22,0.2]]),
+    yourTurn:  () => play([[880,0,0.09],[1100,0.1,0.14]]),
+    eliminate: () => play([[300,0,0.1,'square',0.18],[180,0.12,0.2,'square',0.12],[90,0.35,0.5,'square',0.08]]),
+    draw:      () => play([[380,0,0.07],[300,0.06,0.09]]),
+    reaction:  () => play([[660,0,0.07],[880,0.06,0.07]]),
+  };
+})();
+
+async function haptic(style = 'Medium') {
+  if (!IS_NATIVE) return;
+  try { await Haptics.impact({ style: ImpactStyle[style] }); } catch {}
+}
 
 // ─── AdMob helpers ────────────────────────────────────────────────────────────
 const AD_INTERSTITIAL = "ca-app-pub-6668442587084779/4821802598";
@@ -232,13 +267,13 @@ function roomListen(roomId, callback) {
 }
 
 // ─── Card Face ────────────────────────────────────────────────────────────────
-function CardFace({ card, selected, onClick, small, faceDown, isJoker }) {
+function CardFace({ card, selected, onClick, small, faceDown, isJoker, isNew }) {
   const red = !faceDown && isRed(card.suit);
   return (
     <div
       className={["card", small ? "card-sm" : "card-md", red ? "red" : "blk",
         selected ? "sel" : "", onClick ? "tap" : "", faceDown ? "back" : "",
-        isJoker ? "joker-glow" : ""].filter(Boolean).join(" ")}
+        isJoker ? "joker-glow" : "", isNew ? "card-deal" : ""].filter(Boolean).join(" ")}
       onClick={onClick}
     >
       {faceDown ? <div className="back-pat" /> : (
@@ -358,6 +393,7 @@ function Lobby({ onJoin }) {
 // ─── Waiting Room ─────────────────────────────────────────────────────────────
 function WaitingRoom({ roomId, myName, isHost, onGameStart }) {
   const [room, setRoom] = useState(null);
+  const [ready, setReady] = useState({});
 
   useEffect(() => {
     const unsub = roomListen(roomId, r => {
@@ -366,6 +402,18 @@ function WaitingRoom({ roomId, myName, isHost, onGameStart }) {
     });
     return unsub;
   }, [roomId, onGameStart]);
+
+  useEffect(() => {
+    if (!roomId) return;
+    const readyRef = ref(db, `rooms/${roomId}/ready`);
+    const unsub = onValue(readyRef, snap => setReady(snap.exists() ? snap.val() : {}));
+    return unsub;
+  }, [roomId]);
+
+  const toggleReady = async () => {
+    const isReady = ready[myName] !== true;
+    await set(ref(db, `rooms/${roomId}/ready/${myName}`), isReady);
+  };
 
   const addBot = async () => {
     const r = await roomGet(roomId);
@@ -422,10 +470,21 @@ function WaitingRoom({ roomId, myName, isHost, onGameStart }) {
           {room.players.map((p, i) => (
             <div key={i} className={`pl-item ${p.name === room.host ? "host" : ""}`}>
               <span>{p.name}</span>
-              {p.isBot && <span className="bot-badge">🤖 BOT</span>}
+              {p.isBot
+                ? <span className="bot-badge">🤖 BOT ✓</span>
+                : <span className={`ready-badge ${ready[p.name] ? "rb-yes" : "rb-no"}`}>{ready[p.name] ? "✓ Ready" : "○ Waiting"}</span>
+              }
               {p.name === room.host && <span className="host-badge">HOST</span>}
               {p.name === myName && <span className="you-badge">YOU</span>}
-              {isHost && p.name !== myName && (
+              {isHost && p.name !== myName && !p.isBot && (
+                <button className="kick-btn" onClick={async () => {
+                  const r = await roomGet(room.code);
+                  if (!r) return;
+                  r.players = r.players.filter(x => x.name !== p.name);
+                  await roomSet(room.code, r);
+                }} title={`Remove ${p.name}`}>✕</button>
+              )}
+              {isHost && p.isBot && (
                 <button className="kick-btn" onClick={async () => {
                   const r = await roomGet(room.code);
                   if (!r) return;
@@ -436,6 +495,11 @@ function WaitingRoom({ roomId, myName, isHost, onGameStart }) {
             </div>
           ))}
         </div>
+        {!isHost && (
+          <button className={`ready-toggle-btn ${ready[myName] ? "rbt-ready" : ""}`} onClick={toggleReady}>
+            {ready[myName] ? "✓ I'm Ready!" : "Tap when Ready"}
+          </button>
+        )}
         {isHost && room.players.length < room.maxPlayers && (
           <button className="add-bot-btn" onClick={addBot}>🤖 Add Bot</button>
         )}
@@ -551,6 +615,15 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   // Local hand display order — drag to reorder, sort buttons
   const [handOrder, setHandOrder] = useState(null); // null = use natural Firebase order
   const handOrderRef = useRef(null); // tracks hand length to auto-reset on change
+  const [reactions, setReactions] = useState([]); // [{from, emoji, id}]
+  const [showReactionPicker, setShowReactionPicker] = useState(false);
+  const [newCardIds, setNewCardIds] = useState(new Set()); // IDs of freshly dealt cards
+  const prevHandIdsRef = useRef(new Set()); // tracks card IDs for deal animation
+  const prevPlayerRef = useRef(null); // tracks currentPlayerName for your-turn sound
+  const prevPenaltyRef = useRef(0); // tracks sevenPenalty for chain sound
+  const [dragActive, setDragActive] = useState(null); // {idx, dy} — drag-to-discard
+  const dragStateRef = useRef(null); // tracks touch start position
+  const selOverrideRef = useRef(null); // drag handler passes explicit selection to doAction
   const { messages, sendMessage } = useChat(roomId);
   const { joined: voiceJoined, muted: voiceMuted, join: joinVoice, leave: leaveVoice,
           toggleMute: toggleVoiceMute, speakingUsers, voiceError } = useVoice(roomId, myName);
@@ -602,6 +675,54 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
     });
     return unsub;
   }, [roomId]);
+
+  // Reaction emoji listener
+  useEffect(() => {
+    if (!roomId) return;
+    const reactRef = ref(db, `rooms/${roomId}/reactions`);
+    const unsub = onValue(reactRef, snap => {
+      if (!snap.exists()) { setReactions([]); return; }
+      const data = snap.val();
+      const now = Date.now();
+      const active = Object.entries(data)
+        .filter(([, v]) => v && now - v.t < 4000)
+        .map(([from, v]) => ({ from, emoji: v.emoji, id: `${from}_${v.t}` }));
+      setReactions(active);
+    });
+    return unsub;
+  }, [roomId]);
+
+  // Track new cards entering hand → trigger deal animation
+  useEffect(() => {
+    const hand = gs.hands?.[myName] || [];
+    const currentIds = new Set(hand.map(c => c.id));
+    const added = [...currentIds].filter(id => !prevHandIdsRef.current.has(id));
+    if (added.length > 0 && prevHandIdsRef.current.size > 0) {
+      setNewCardIds(new Set(added));
+      setTimeout(() => setNewCardIds(new Set()), 500);
+    }
+    prevHandIdsRef.current = currentIds;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [(gs.hands?.[myName] || []).length]);
+
+  // Your-turn sound + haptic
+  useEffect(() => {
+    const curPlayer = gs.currentPlayerName;
+    if (prevPlayerRef.current && curPlayer === myName && prevPlayerRef.current !== myName) {
+      SFX.yourTurn();
+      haptic('Medium');
+    }
+    prevPlayerRef.current = curPlayer;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gs.currentPlayerName]);
+
+  // 7-chain sound when penalty increases
+  useEffect(() => {
+    const pen = gs.sevenPenalty || 0;
+    if (pen > prevPenaltyRef.current) SFX.seven();
+    prevPenaltyRef.current = pen;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gs.sevenPenalty]);
 
   // ── 1-minute turn timer — runs for ALL clients so everyone sees the countdown ──
   useEffect(() => {
@@ -669,17 +790,24 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   // Phase 1: Drop the cards. If a draw is needed, pause and let player choose source.
   // Phase 2 (drawFromPile / drawFromDiscard): complete the turn.
   const doAction = async () => {
-    if (!isMyTurn || selected.length === 0 || gs.roundOver) return;
+    const sel = selOverrideRef.current ?? selected;
+    selOverrideRef.current = null;
+    if (!isMyTurn || sel.length === 0 || gs.roundOver) return;
     const r = await roomGet(roomId);
     if (!r || r.roundOver) return;
 
     const hand = [...(r.hands[myName] || [])];
     // Map display-order indices back to real hand indices
-    const realSelected = handOrder ? selected.map(si => handOrder[si] ?? si) : selected;
-    const dropping = realSelected.map(i => hand[i]);
+    const realSelected = handOrder ? sel.map(si => handOrder[si] ?? si) : sel;
+    const dropping = realSelected.map(i => hand[i]).filter(Boolean);
+    if (!dropping.length) return; // stale index (hand changed between render and roomGet)
     const dropRank = dropping[0].rank;
 
     if (!dropping.every(c => c.rank === dropRank)) { flash("All dropped cards must be same rank!"); return; }
+
+    const isClashCheck = !!(r.lastDropRank && dropRank === r.lastDropRank && dropRank !== "7" && dropRank !== "J");
+    SFX[isClashCheck ? "clash" : "drop"]();
+    haptic(isClashCheck ? "Heavy" : "Light");
 
     const aPlayers = r.players.filter(p => !p.eliminated);
     const curIdx = (r.currentPlayer || 0) % aPlayers.length;
@@ -816,6 +944,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   // ── Accept 7 penalty (give up on countering) ──
   const takePenalty = async () => {
     if (!isMyTurn || !sevenPenalty) return;
+    SFX.draw(); haptic('Light');
     const r = await roomGet(roomId);
     if (!r) return;
     const pen = (r.sevenPenalty || 0) * 2;
@@ -1290,6 +1419,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   // ── Hit Show ──
   const hitShow = async () => {
     if (myCount > 5) { flash(`Your count is ${myCount}. Need ≤ 5 to Show!`); return; }
+    SFX.show(); haptic('Heavy');
     const r = await roomGet(roomId);
     if (!r || r.roundOver) return;
     const myC = handScore(r.hands[myName] || [], r.jokerRank);
@@ -1433,6 +1563,15 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
     await set(ref(db, `rooms/${roomId}/voice/${myName}`), false);
   };
 
+  const sendReaction = async (emoji) => {
+    await set(ref(db, `rooms/${roomId}/reactions/${myName}`), { emoji, t: Date.now() });
+    SFX.reaction();
+    setShowReactionPicker(false);
+    setTimeout(async () => {
+      try { await remove(ref(db, `rooms/${roomId}/reactions/${myName}`)); } catch {}
+    }, 4000);
+  };
+
   return (
     <div className="game-wrap">
       {/* Top bar */}
@@ -1456,14 +1595,26 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
         </div>
       </div>
 
+      {/* Timer progress bar — thin strip below top bar */}
+      <div className="timer-bar-track">
+        <div
+          className={`timer-bar ${isMyTurn && !gs.roundOver ? (timeLeft <= 10 ? "timer-bar-urgent" : timeLeft <= 20 ? "timer-bar-warn" : "timer-bar-ok") : "timer-bar-idle"}`}
+          style={{ width: isMyTurn && !gs.roundOver ? `${(timeLeft / 60) * 100}%` : "100%" }}
+        />
+      </div>
+
       {/* Opponents — 2-column grid on mobile, horizontal scroll on desktop */}
       <div className="others-row">
         {activePlayers.filter(p => p.name !== myName).map((p, i) => {
           const isCurrent = p.name === currentPlayerName;
           const oppHand = gs.hands?.[p.name] || [];
           const isHostMe = gs.host === myName;
+          const pScore = gs.players?.find(x => x.name === p.name)?.score ?? 0;
+          const scorePct = Math.min(100, (pScore / (gs.maxScore || 200)) * 100);
+          const isCritical = scorePct >= 90;
+          const isDanger = scorePct >= 75;
           return (
-            <div key={i} className={`opp-chip ${isCurrent ? "opp-chip-active" : ""} ${p.eliminated ? "opp-chip-elim" : ""}`}>
+            <div key={i} className={`opp-chip ${isCurrent ? "opp-chip-active" : ""} ${p.eliminated ? "opp-chip-elim" : ""} ${isCritical ? "opp-chip-critical" : isDanger ? "opp-chip-danger" : ""}`}>
               {isCurrent && !gs.roundOver && (
                 <TimerBorder pct={(timeLeft / 60) * 100} borderR={10} sw={3} />
               )}
@@ -1476,8 +1627,12 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
               <div className="opp-chip-stats">
                 <span className="opp-chip-cards">🃏 {oppHand.length}</span>
                 <VoiceIndicator playerName={p.name} speakingUsers={speakingUsers} voiceUsers={voiceUsers} />
-                <span className="opp-chip-score">{p.score} pts</span>
+                <span className="opp-chip-score">{pScore} pts</span>
                 {(() => { const afkL = 5 - (gs.afkCounts?.[p.name] || 0); return <span className={`afk-badge ${afkL <= 1 ? "afk-danger" : afkL <= 2 ? "afk-warn" : ""}`}>❤️{afkL}</span>; })()}
+              </div>
+              {/* Score progress bar */}
+              <div className="opp-score-bar-track">
+                <div className={`opp-score-bar ${isCritical ? "bar-critical" : isDanger ? "bar-danger" : "bar-normal"}`} style={{ width: `${scorePct}%` }} />
               </div>
             </div>
           );
@@ -1517,7 +1672,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
             </div>
           </div>
           {/* Discard pile — shows top card; during pendingDraw highlights previous player's card */}
-          <div className="felt-group">
+          <div className={`felt-group ${dragActive && dragActive.dy < -70 ? "felt-drop-active" : ""}`}>
             <div className="felt-label">
               DISCARD {isMyTurn && lastDropRank && !penaltyActive && !pendingDraw ? <span className="clash-badge">⚡ CLASH</span> : ""}
             </div>
@@ -1576,12 +1731,23 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
           );
         })()}
 
-        {/* 7-chain banner */}
+        {/* 7-chain overlay — prominent when active */}
         {sevenPenalty > 0 && (
-          <div className="penalty-banner">
-            ⚠️ 7-Chain! {isMyTurn
-              ? `Drop 7s to forward · Drop 3+ same-rank cards to tackle · or "Draw ${sevenPenalty * 2}"`
-              : `${currentPlayerName} must counter or draw ${sevenPenalty * 2} cards`}
+          <div className={`seven-overlay ${isMyTurn ? "seven-overlay-me" : ""}`}>
+            <div className="seven-overlay-inner">
+              <div className="seven-chain-trail">
+                {Array.from({ length: Math.min(sevenPenalty, 8) }, (_, i) => (
+                  <span key={i} className="chain-seven-pip">7</span>
+                ))}
+                {sevenPenalty > 8 && <span className="chain-more-pip">+{sevenPenalty - 8}</span>}
+              </div>
+              <div className="seven-penalty-count">💀 Draw {sevenPenalty * 2}</div>
+              <div className="seven-desc">
+                {isMyTurn
+                  ? "Drop 7s to forward · 3+ same-rank to tackle · or take the draw"
+                  : `${currentPlayerName} must counter or draw ${sevenPenalty * 2} cards`}
+              </div>
+            </div>
           </div>
         )}
 
@@ -1655,6 +1821,28 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
               </div>
             </div>
 
+            {/* Action hint chips */}
+            <div className="hint-chips">
+              {!isMyTurn && !pendingDraw && (
+                <span className="hint-chip hint-wait">⏳ {currentPlayerName}'s turn</span>
+              )}
+              {isMyTurn && !penaltyActive && !pendingDraw && lastDropRank && !selected.length && (
+                <span className="hint-chip hint-clash">⚡ Clash {lastDropRank}s available</span>
+              )}
+              {isMyTurn && myCount <= 5 && !penaltyActive && !pendingDraw && !gs.roundOver && lastDropRank !== "7" && (
+                <span className="hint-chip hint-show">🎯 SHOW available!</span>
+              )}
+              {isMyTurn && penaltyActive && (
+                <span className="hint-chip hint-seven">🔥 7-Chain — counter or draw!</span>
+              )}
+              {isMyTurn && !penaltyActive && !pendingDraw && !selected.length && (
+                <span className="hint-chip hint-turn">Your turn — select cards to drop</span>
+              )}
+              {pendingDraw && (
+                <span className="hint-chip hint-draw">🃏 Choose draw source</span>
+              )}
+            </div>
+
             <div className="wait-turn-row">
               <span className="wait-turn">{hintText}</span>
               {/* Sort buttons */}
@@ -1676,25 +1864,76 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
 
             <div className={`hand-row ${pendingDraw ? "hand-locked" : ""}`}>
               {orderedHand.map((card, displayIdx) => {
+                const fanTotal = orderedHand.length;
+                const center = (fanTotal - 1) / 2;
+                const offset = displayIdx - center;
+                const angle = offset * Math.min(4, 28 / Math.max(fanTotal, 1));
+                const yOff = Math.abs(offset) * Math.min(2.5, 14 / Math.max(fanTotal, 1));
+                const isSelected = selected.includes(displayIdx);
                 const canClash = !pendingDraw && isMyTurn && !penaltyActive && lastDropRank
                   && card.rank === lastDropRank && card.rank !== "7" && card.rank !== "J";
                 const canCounter = !pendingDraw && isMyTurn && penaltyActive && card.rank === "7";
+                const isDragging = dragActive?.idx === displayIdx;
+                const dragDy = isDragging ? Math.max(dragActive.dy, -110) : 0;
+                const isReadyToDrop = isDragging && dragActive.dy < -70;
                 return (
                   <div
                     key={card.id}
-                    className={`card-wrap ${canClash ? "clash-highlight" : ""} ${canCounter ? "counter-highlight" : ""}`}
+                    className={`card-wrap ${canClash ? "clash-highlight" : ""} ${canCounter ? "counter-highlight" : ""} ${isDragging ? "card-drag-lift" : ""} ${isReadyToDrop ? "card-drag-ready" : ""}`}
+                    style={{
+                      transform: isDragging
+                        ? `rotate(${angle}deg) translateY(${dragDy}px) scale(1.08)`
+                        : `rotate(${angle}deg) translateY(${isSelected ? 0 : yOff}px)`,
+                      transformOrigin: "bottom center",
+                      zIndex: isDragging ? fanTotal + 20 : isSelected ? fanTotal + 10 : displayIdx + 1,
+                      transition: isDragging ? "none" : "transform 0.18s ease, z-index 0s",
+                    }}
+                    onTouchStart={isMyTurn && !pendingDraw ? (e) => {
+                      const t = e.touches[0];
+                      dragStateRef.current = { idx: displayIdx, startY: t.clientY, startX: t.clientX };
+                    } : undefined}
+                    onTouchMove={isMyTurn && !pendingDraw ? (e) => {
+                      const d = dragStateRef.current;
+                      if (!d || d.idx !== displayIdx) return;
+                      const t = e.touches[0];
+                      const dy = t.clientY - d.startY;
+                      const dx = Math.abs(t.clientX - d.startX);
+                      if (dy < -25 && dx < 60) { e.preventDefault(); setDragActive({ idx: displayIdx, dy }); }
+                      else if (dy > 15) { dragStateRef.current = null; setDragActive(null); }
+                    } : undefined}
+                    onTouchEnd={isMyTurn && !pendingDraw ? () => {
+                      const d = dragStateRef.current;
+                      const da = dragActive;
+                      dragStateRef.current = null; setDragActive(null);
+                      if (d && da && da.idx === displayIdx && da.dy < -70) {
+                        selOverrideRef.current = [displayIdx];
+                        doAction();
+                      } else if (!isDragging) {
+                        toggleSelect(displayIdx);
+                      }
+                    } : undefined}
+                    onClick={isMyTurn && !pendingDraw && !dragActive ? () => toggleSelect(displayIdx) : undefined}
                   >
                     <CardFace
                       card={card}
-                      selected={selected.includes(displayIdx)}
-                      onClick={isMyTurn && !pendingDraw ? () => toggleSelect(displayIdx) : undefined}
+                      selected={isSelected}
+                      onClick={undefined}
                       isJoker={card.rank === jokerRank}
+                      isNew={newCardIds.has(card.id)}
                     />
-                    {canClash && <span className="card-tip clash-tip">⚡</span>}
-                    {canCounter && <span className="card-tip counter-tip">🛡</span>}
+                    {isReadyToDrop && <div className="drag-drop-hint">Release!</div>}
+                    {canClash && !isDragging && <span className="card-tip clash-tip">⚡</span>}
+                    {canCounter && !isDragging && <span className="card-tip counter-tip">🛡</span>}
                   </div>
                 );
               })}
+            </div>
+            {/* Reaction bar */}
+            <div className="reaction-row">
+              <button className="reaction-toggle" onClick={() => setShowReactionPicker(p => !p)} title="React">😄</button>
+              {showReactionPicker && ["😮","😂","💀","🔥","🎯","😡","👏","🤩"].map(e => (
+                <button key={e} className="reaction-btn" onClick={() => sendReaction(e)}>{e}</button>
+              ))}
             </div>
             <ChatInline messages={messages} myName={myName} sendMessage={sendMessage} />
           </>
@@ -1717,6 +1956,18 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
           );
         })}
       </div>
+
+      {/* Floating emoji reactions */}
+      {reactions.length > 0 && (
+        <div className="floating-reactions">
+          {reactions.map(r => (
+            <div key={r.id} className="floating-reaction">
+              <span className="fr-emoji">{r.emoji}</span>
+              <span className="fr-name">{r.from}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {flashMsg && <div className="flash-msg">{flashMsg}</div>}
 
@@ -1785,6 +2036,7 @@ function RoundOver({ gs, myName, jokerRank, onNextRound, isHost, isPremium }) {
   const active = (gs.players || []).filter(p => !p.eliminated);
   const [countdown, setCountdown] = useState(10);
   const [started, setStarted] = useState(false);
+  const [showReplay, setShowReplay] = useState(false);
 
   // Show interstitial ad at start of each round-over screen (skipped for subscribers)
   useEffect(() => {
@@ -1852,6 +2104,42 @@ function RoundOver({ gs, myName, jokerRank, onNextRound, isHost, isPremium }) {
             })}
           </tbody>
         </table>
+        {/* ── Round Replay — visual hand review ── */}
+        <div style={{textAlign:"center",marginBottom:8}}>
+          <button className="replay-toggle-btn" onClick={() => setShowReplay(p => !p)}>
+            {showReplay ? "▲ Hide Hand Replay" : "🔍 Review Hands"}
+          </button>
+        </div>
+        {showReplay && (
+          <div className="replay-section">
+            {(gs.players || []).filter(p => !p.eliminated || gs.gameOver).map((p, i) => {
+              const hand = gs.hands?.[p.name] || [];
+              const count = handScore(hand, jokerRank);
+              const isWinner = p.name === gs.showCaller && !p.eliminated;
+              return (
+                <div key={i} className={`replay-player ${isWinner ? "replay-winner" : ""} ${p.eliminated ? "replay-elim" : ""}`}>
+                  <div className="replay-player-name">
+                    {p.name === myName ? "You" : p.name}
+                    {isWinner && <span className="replay-show-badge">SHOW 🎯</span>}
+                    <span className="replay-count">{count} pts</span>
+                  </div>
+                  <div className="replay-hand">
+                    {hand.map(card => (
+                      <CardFace
+                        key={card.id}
+                        card={card}
+                        small={true}
+                        isJoker={card.rank === jokerRank}
+                      />
+                    ))}
+                    {hand.length === 0 && <span style={{fontSize:11,opacity:0.4}}>No cards</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {!gs.gameOver && (
           <>
             <div className="elim-note">
@@ -1889,11 +2177,31 @@ export default function App() {
     initAdMob();
     initStatusBar();
     initPurchases().then(() => checkSubscription().then(setIsPremium));
+    // Auto-rejoin if a session was saved (e.g. app restarted mid-game)
+    const saved = localStorage.getItem("lc_session");
+    if (saved) {
+      try {
+        const { code, name, t } = JSON.parse(saved);
+        if (Date.now() - t < 24 * 3600 * 1000) {
+          roomGet(code).then(r => {
+            if (!r) { localStorage.removeItem("lc_session"); return; }
+            const player = (r.players || []).find(p => p.name === name);
+            if (!player) { localStorage.removeItem("lc_session"); return; }
+            setRoomId(code); setMyName(name); setIsHost(r.host === name);
+            if (r.phase === "playing") { setGameState(r); setPhase("game"); }
+            else setPhase("waiting");
+          });
+        } else { localStorage.removeItem("lc_session"); }
+      } catch { localStorage.removeItem("lc_session"); }
+    }
   }, []);
   const [gameState, setGameState] = useState(null);
   const [showExitModal, setShowExitModal] = useState(false);
 
-  const handleJoin = (code, name, host) => { setRoomId(code); setMyName(name); setIsHost(host); setPhase("waiting"); };
+  const handleJoin = (code, name, host) => {
+    localStorage.setItem("lc_session", JSON.stringify({ code, name, t: Date.now() }));
+    setRoomId(code); setMyName(name); setIsHost(host); setPhase("waiting");
+  };
   const handleGameStart = (gs) => { setGameState(gs); setPhase("game"); };
 
   const inActiveSession = phase === "waiting" || phase === "game";
@@ -1969,6 +2277,7 @@ export default function App() {
   }, [inActiveSession]);
 
   const confirmExit = async () => {
+    localStorage.removeItem("lc_session");
     setShowExitModal(false);
     await removePlayerFromRoom();
     window.location.reload();
@@ -2524,4 +2833,108 @@ html,body{font-family:'Nunito',sans-serif;background:var(--bg);color:var(--cream
   .my-name  { font-size: 12px !important; }
   .act-btn  { padding: 5px 8px !important; font-size: 10px !important; }
 }
+
+/* ── Timer progress bar ── */
+.timer-bar-track{height:3px;width:100%;background:rgba(255,255,255,0.06);flex-shrink:0;overflow:hidden;}
+.timer-bar{height:100%;transition:width 0.5s linear,background-color 0.5s;}
+.timer-bar-ok{background:#2ecc71;}
+.timer-bar-warn{background:#e67e22;}
+.timer-bar-urgent{background:#e74c3c;animation:bar-pulse 0.6s infinite;}
+.timer-bar-idle{background:rgba(212,168,67,0.18);}
+@keyframes bar-pulse{0%,100%{opacity:1;}50%{opacity:0.4;}}
+
+/* ── Score progress bar in opponent chips ── */
+.opp-score-bar-track{height:3px;border-radius:0 0 10px 10px;background:rgba(255,255,255,0.06);margin:4px -10px -6px;overflow:hidden;}
+.opp-score-bar{height:100%;border-radius:0 0 0 10px;transition:width 0.6s ease,background-color 0.6s;}
+.bar-normal{background:rgba(46,204,113,0.6);}
+.bar-danger{background:rgba(230,126,34,0.8);}
+.bar-critical{background:#e74c3c;animation:bar-pulse 0.8s infinite;}
+
+/* ── Danger zone opponent chips ── */
+.opp-chip-danger{border-color:rgba(230,126,34,0.5)!important;box-shadow:0 0 8px rgba(230,126,34,0.2);}
+.opp-chip-critical{border-color:rgba(231,76,60,0.6)!important;box-shadow:0 0 10px rgba(231,76,60,0.3);animation:chip-danger-pulse 1s infinite;}
+@keyframes chip-danger-pulse{0%,100%{box-shadow:0 0 10px rgba(231,76,60,0.3);}50%{box-shadow:0 0 18px rgba(231,76,60,0.6);}}
+
+/* ── 7-chain overlay ── */
+.seven-overlay{background:rgba(231,76,60,0.1);border:1px solid rgba(231,76,60,0.4);border-radius:12px;padding:8px 12px;margin-top:8px;width:100%;max-width:400px;text-align:center;}
+.seven-overlay-me{background:rgba(231,76,60,0.18);border-color:rgba(231,76,60,0.7);animation:seven-pulse 0.8s infinite;}
+@keyframes seven-pulse{0%,100%{border-color:rgba(231,76,60,0.7);}50%{border-color:rgba(231,76,60,0.2);}}
+.seven-overlay-inner{display:flex;flex-direction:column;align-items:center;gap:4px;}
+.seven-chain-trail{display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:center;}
+.chain-seven-pip{background:#e74c3c;color:#fff;font-size:11px;font-weight:800;width:22px;height:22px;border-radius:5px;display:flex;align-items:center;justify-content:center;animation:seven-pip-pop 0.3s ease-out;}
+@keyframes seven-pip-pop{0%{transform:scale(0.5);opacity:0;}100%{transform:scale(1);opacity:1;}}
+.chain-more-pip{font-size:11px;color:#e74c3c;font-weight:700;padding:0 4px;}
+.seven-penalty-count{font-size:18px;font-weight:800;color:#e74c3c;letter-spacing:1px;}
+.seven-desc{font-size:10px;color:rgba(240,235,224,0.65);line-height:1.3;}
+
+/* ── Action hint chips ── */
+.hint-chips{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px;min-height:22px;}
+.hint-chip{font-size:10px;font-weight:600;padding:3px 8px;border-radius:12px;letter-spacing:0.3px;white-space:nowrap;}
+.hint-wait{background:rgba(255,255,255,0.06);color:rgba(240,235,224,0.45);border:1px solid rgba(255,255,255,0.08);}
+.hint-turn{background:rgba(46,204,113,0.1);color:#2ecc71;border:1px solid rgba(46,204,113,0.25);}
+.hint-clash{background:rgba(230,126,34,0.12);color:#e67e22;border:1px solid rgba(230,126,34,0.3);}
+.hint-show{background:rgba(46,204,113,0.15);color:#2ecc71;border:1px solid rgba(46,204,113,0.4);animation:hint-show-glow 1.5s infinite;}
+@keyframes hint-show-glow{0%,100%{box-shadow:0 0 0 0 rgba(46,204,113,0.4);}50%{box-shadow:0 0 0 4px rgba(46,204,113,0);}}
+.hint-seven{background:rgba(231,76,60,0.12);color:#e74c3c;border:1px solid rgba(231,76,60,0.3);}
+.hint-draw{background:rgba(52,152,219,0.12);color:#3498db;border:1px solid rgba(52,152,219,0.3);}
+
+/* ── Card deal animation ── */
+@keyframes card-deal{0%{transform:rotateY(80deg) scale(0.85);opacity:0;}65%{transform:rotateY(-8deg) scale(1.03);}100%{transform:rotateY(0) scale(1);opacity:1;}}
+.card-deal{animation:card-deal 0.4s ease-out forwards;perspective:600px;}
+
+/* ── Reaction emojis ── */
+.reaction-row{display:flex;gap:5px;align-items:center;padding:4px 0 2px;flex-wrap:wrap;}
+.reaction-toggle{background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:4px 8px;font-size:16px;cursor:pointer;transition:all 0.15s;line-height:1;}
+.reaction-toggle:hover{background:rgba(255,255,255,0.14);transform:scale(1.1);}
+.reaction-btn{background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:4px 7px;font-size:17px;cursor:pointer;transition:transform 0.1s;}
+.reaction-btn:hover,.reaction-btn:active{transform:scale(1.3);}
+
+/* ── Floating reactions ── */
+.floating-reactions{position:fixed;right:12px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px;z-index:800;pointer-events:none;}
+.floating-reaction{display:flex;flex-direction:column;align-items:center;gap:2px;animation:reaction-float 0.4s ease-out;}
+@keyframes reaction-float{0%{transform:translateY(20px);opacity:0;}100%{transform:translateY(0);opacity:1;}}
+.fr-emoji{font-size:30px;line-height:1;text-shadow:0 2px 8px rgba(0,0,0,0.5);}
+.fr-name{font-size:9px;color:rgba(240,235,224,0.6);font-weight:600;white-space:nowrap;}
+
+/* ── Waiting room ready check ── */
+.ready-badge{font-size:9px;padding:2px 7px;border-radius:10px;font-weight:700;letter-spacing:0.5px;margin-left:4px;}
+.rb-yes{background:rgba(46,204,113,0.2);color:#2ecc71;border:1px solid rgba(46,204,113,0.4);}
+.rb-no{background:rgba(255,255,255,0.06);color:rgba(240,235,224,0.4);border:1px solid rgba(255,255,255,0.1);}
+.ready-toggle-btn{width:100%;padding:11px;margin-bottom:10px;border-radius:10px;border:2px solid rgba(46,204,113,0.4);background:rgba(46,204,113,0.1);color:#2ecc71;font-size:13px;font-weight:700;cursor:pointer;font-family:'Nunito',sans-serif;letter-spacing:1px;transition:all 0.2s;}
+.ready-toggle-btn:hover{background:rgba(46,204,113,0.2);}
+.ready-toggle-btn.rbt-ready{background:rgba(46,204,113,0.25);border-color:#2ecc71;box-shadow:0 0 12px rgba(46,204,113,0.3);}
+
+@media (max-width:600px){
+  .timer-bar-track{height:2px;}
+  .opp-score-bar-track{height:2px;margin:3px -6px -4px;}
+  .hint-chips{gap:3px;margin-bottom:3px;}
+  .hint-chip{font-size:9px;padding:2px 6px;}
+  .reaction-row{padding:3px 0 1px;gap:4px;}
+  .reaction-btn{font-size:15px;padding:3px 6px;}
+  .seven-overlay{padding:6px 10px;margin-top:5px;}
+  .seven-penalty-count{font-size:16px;}
+  .chain-seven-pip{width:18px;height:18px;font-size:9px;}
+  .floating-reactions{right:8px;}
+  .fr-emoji{font-size:24px;}
+}
+
+/* ── Drag-to-discard ── */
+.card-drag-lift .card{box-shadow:0 20px 40px rgba(0,0,0,0.6),0 0 0 2px var(--gold)!important;filter:brightness(1.1);}
+.card-drag-ready .card{box-shadow:0 24px 48px rgba(0,0,0,0.7),0 0 0 3px #2ecc71!important;filter:brightness(1.15);}
+.drag-drop-hint{position:absolute;top:-28px;left:50%;transform:translateX(-50%);background:#2ecc71;color:#080f0d;font-size:9px;font-weight:800;padding:3px 7px;border-radius:8px;white-space:nowrap;letter-spacing:0.5px;pointer-events:none;}
+.felt-drop-active .felt-label{color:#2ecc71!important;font-weight:700;}
+.felt-drop-active .card-sm{box-shadow:0 0 0 2px #2ecc71,0 0 16px rgba(46,204,113,0.5)!important;animation:drop-zone-glow 0.5s infinite;}
+@keyframes drop-zone-glow{0%,100%{box-shadow:0 0 0 2px #2ecc71,0 0 12px rgba(46,204,113,0.4);}50%{box-shadow:0 0 0 3px #2ecc71,0 0 20px rgba(46,204,113,0.7);}}
+
+/* ── Round Replay ── */
+.replay-toggle-btn{background:rgba(212,168,67,0.1);border:1px solid rgba(212,168,67,0.3);border-radius:9px;color:var(--gold);font-size:12px;font-weight:700;padding:7px 16px;cursor:pointer;font-family:'Nunito',sans-serif;letter-spacing:0.5px;transition:all 0.2s;}
+.replay-toggle-btn:hover{background:rgba(212,168,67,0.2);}
+.replay-section{padding:12px 0;border-top:1px solid var(--border);margin-bottom:12px;display:flex;flex-direction:column;gap:12px;}
+.replay-player{padding:10px 12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);border-radius:12px;}
+.replay-winner{background:rgba(212,168,67,0.08);border-color:rgba(212,168,67,0.3);}
+.replay-elim{opacity:0.45;}
+.replay-player-name{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:13px;font-weight:700;}
+.replay-show-badge{background:linear-gradient(135deg,var(--gold),var(--gold2));color:#080f0d;font-size:9px;font-weight:800;padding:2px 7px;border-radius:10px;letter-spacing:0.5px;}
+.replay-count{margin-left:auto;font-size:11px;color:var(--gold);font-weight:700;}
+.replay-hand{display:flex;gap:4px;flex-wrap:wrap;align-items:flex-end;}
 `;
