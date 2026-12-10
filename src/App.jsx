@@ -394,6 +394,7 @@ function Lobby({ onJoin }) {
 function WaitingRoom({ roomId, myName, isHost, onGameStart }) {
   const [room, setRoom] = useState(null);
   const [ready, setReady] = useState({});
+  const [kickConfirmLobby, setKickConfirmLobby] = useState(null);
 
   useEffect(() => {
     const unsub = roomListen(roomId, r => {
@@ -476,21 +477,8 @@ function WaitingRoom({ roomId, myName, isHost, onGameStart }) {
               }
               {p.name === room.host && <span className="host-badge">HOST</span>}
               {p.name === myName && <span className="you-badge">YOU</span>}
-              {isHost && p.name !== myName && !p.isBot && (
-                <button className="kick-btn" onClick={async () => {
-                  const r = await roomGet(room.code);
-                  if (!r) return;
-                  r.players = r.players.filter(x => x.name !== p.name);
-                  await roomSet(room.code, r);
-                }} title={`Remove ${p.name}`}>✕</button>
-              )}
-              {isHost && p.isBot && (
-                <button className="kick-btn" onClick={async () => {
-                  const r = await roomGet(room.code);
-                  if (!r) return;
-                  r.players = r.players.filter(x => x.name !== p.name);
-                  await roomSet(room.code, r);
-                }} title={`Remove ${p.name}`}>✕</button>
+              {isHost && p.name !== myName && (
+                <button className="kick-btn" onClick={() => setKickConfirmLobby(p.name)} title={`Remove ${p.name}`}>✕</button>
               )}
             </div>
           ))}
@@ -508,6 +496,25 @@ function WaitingRoom({ roomId, myName, isHost, onGameStart }) {
         {isHost && room.players.length < 2 && <p className="wait-hint">Need at least 2 players…</p>}
         {!isHost && <p className="wait-hint">Waiting for <b>{room.host}</b> to start…</p>}
       </div>
+      {kickConfirmLobby && (
+        <div className="kick-confirm-overlay" onClick={() => setKickConfirmLobby(null)}>
+          <div className="kick-confirm-box" onClick={e => e.stopPropagation()}>
+            <div className="kick-confirm-title">Remove Player</div>
+            <div className="kick-confirm-msg">Remove <b>{kickConfirmLobby}</b> from the room?</div>
+            <div className="kick-confirm-btns">
+              <button className="kick-confirm-cancel" onClick={() => setKickConfirmLobby(null)}>Cancel</button>
+              <button className="kick-confirm-yes" onClick={async () => {
+                const name = kickConfirmLobby;
+                setKickConfirmLobby(null);
+                const r = await roomGet(room.code);
+                if (!r) return;
+                r.players = r.players.filter(x => x.name !== name);
+                await roomSet(room.code, r);
+              }}>Remove</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -624,6 +631,8 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   const [dragActive, setDragActive] = useState(null); // {idx, dy} — drag-to-discard
   const dragStateRef = useRef(null); // tracks touch start position
   const selOverrideRef = useRef(null); // drag handler passes explicit selection to doAction
+  const [kickConfirm, setKickConfirm] = useState(null); // playerName pending kick confirm
+  const emojiInputRef = useRef(null); // hidden input for native emoji keyboard
   const { messages, sendMessage } = useChat(roomId);
   const { joined: voiceJoined, muted: voiceMuted, join: joinVoice, leave: leaveVoice,
           toggleMute: toggleVoiceMute, speakingUsers, voiceError } = useVoice(roomId, myName);
@@ -1621,7 +1630,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
               <div className="opp-chip-top">
                 <span className="opp-chip-name">{isCurrent ? "▶ " : ""}{p.name}{p.isBot ? " 🤖" : ""}</span>
                 {isHostMe && !p.eliminated && (
-                  <button className="kick-game-btn" onClick={() => kickPlayer(p.name)} title={`Remove ${p.name}`}>✕</button>
+                  <button className="kick-game-btn" onClick={() => setKickConfirm(p.name)} title={`Remove ${p.name}`}>✕</button>
                 )}
               </div>
               <div className="opp-chip-stats">
@@ -1772,6 +1781,20 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
                 <VoiceIndicator playerName={myName} speakingUsers={speakingUsers} voiceUsers={voiceUsers} />
                 {(() => { const myLives = 5 - (gs.afkCounts?.[myName] || 0); return <span className={`afk-badge ${myLives <= 1 ? "afk-danger" : myLives <= 2 ? "afk-warn" : ""}`}>❤️{myLives}</span>; })()}
               </div>
+              {/* My score progress bar */}
+              {(() => {
+                const myScorePct = Math.min(100, (myScore / (gs.maxScore || 200)) * 100);
+                const myIsCritical = myScorePct >= 90;
+                const myIsDanger = myScorePct >= 75;
+                return (
+                  <div className="my-score-bar-row">
+                    <span className={`my-score-label ${myIsCritical ? "score-label-critical" : myIsDanger ? "score-label-danger" : ""}`}>{myScore} / {gs.maxScore} pts</span>
+                    <div className="my-score-bar-track">
+                      <div className={`opp-score-bar ${myIsCritical ? "bar-critical" : myIsDanger ? "bar-danger" : "bar-normal"}`} style={{ width: `${myScorePct}%` }} />
+                    </div>
+                  </div>
+                );
+              })()}
               <div className="my-actions">
                 {/* Penalty button — always shown when 7-chain active and it's your turn */}
                 {isMyTurn && penaltyActive && (
@@ -1826,7 +1849,10 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
               {!isMyTurn && !pendingDraw && (
                 <span className="hint-chip hint-wait">⏳ {currentPlayerName}'s turn</span>
               )}
-              {isMyTurn && !penaltyActive && !pendingDraw && lastDropRank && !selected.length && (
+              {isMyTurn && !penaltyActive && !pendingDraw && lastDropRank
+                && lastDropRank !== "7" && lastDropRank !== "J"
+                && myHand.some(c => c.rank === lastDropRank)
+                && !selected.length && (
                 <span className="hint-chip hint-clash">⚡ Clash {lastDropRank}s available</span>
               )}
               {isMyTurn && myCount <= 5 && !penaltyActive && !pendingDraw && !gs.roundOver && lastDropRank !== "7" && (
@@ -1864,11 +1890,6 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
 
             <div className={`hand-row ${pendingDraw ? "hand-locked" : ""}`}>
               {orderedHand.map((card, displayIdx) => {
-                const fanTotal = orderedHand.length;
-                const center = (fanTotal - 1) / 2;
-                const offset = displayIdx - center;
-                const angle = offset * Math.min(4, 28 / Math.max(fanTotal, 1));
-                const yOff = Math.abs(offset) * Math.min(2.5, 14 / Math.max(fanTotal, 1));
                 const isSelected = selected.includes(displayIdx);
                 const canClash = !pendingDraw && isMyTurn && !penaltyActive && lastDropRank
                   && card.rank === lastDropRank && card.rank !== "7" && card.rank !== "J";
@@ -1881,12 +1902,9 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
                     key={card.id}
                     className={`card-wrap ${canClash ? "clash-highlight" : ""} ${canCounter ? "counter-highlight" : ""} ${isDragging ? "card-drag-lift" : ""} ${isReadyToDrop ? "card-drag-ready" : ""}`}
                     style={{
-                      transform: isDragging
-                        ? `rotate(${angle}deg) translateY(${dragDy}px) scale(1.08)`
-                        : `rotate(${angle}deg) translateY(${isSelected ? 0 : yOff}px)`,
-                      transformOrigin: "bottom center",
-                      zIndex: isDragging ? fanTotal + 20 : isSelected ? fanTotal + 10 : displayIdx + 1,
-                      transition: isDragging ? "none" : "transform 0.18s ease, z-index 0s",
+                      transform: isDragging ? `translateY(${dragDy}px) scale(1.08)` : isSelected ? "translateY(-8px)" : "none",
+                      zIndex: isDragging ? orderedHand.length + 20 : isSelected ? orderedHand.length + 10 : displayIdx + 1,
+                      transition: isDragging ? "none" : "transform 0.15s ease",
                     }}
                     onTouchStart={isMyTurn && !pendingDraw ? (e) => {
                       const t = e.touches[0];
@@ -1931,9 +1949,24 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
             {/* Reaction bar */}
             <div className="reaction-row">
               <button className="reaction-toggle" onClick={() => setShowReactionPicker(p => !p)} title="React">😄</button>
-              {showReactionPicker && ["😮","😂","💀","🔥","🎯","😡","👏","🤩"].map(e => (
-                <button key={e} className="reaction-btn" onClick={() => sendReaction(e)}>{e}</button>
-              ))}
+              {showReactionPicker && (
+                <>
+                  {["😮","😂","💀","🔥","🎯","😡","👏","🤩"].map(e => (
+                    <button key={e} className="reaction-btn" onClick={() => sendReaction(e)}>{e}</button>
+                  ))}
+                  <input
+                    ref={emojiInputRef}
+                    type="text"
+                    className="emoji-kbd-input"
+                    placeholder="+"
+                    maxLength={4}
+                    onChange={e => {
+                      const val = e.target.value.trim();
+                      if (val) { sendReaction(val.slice(-2) || val); e.target.value = ""; }
+                    }}
+                  />
+                </>
+              )}
             </div>
             <ChatInline messages={messages} myName={myName} sendMessage={sendMessage} />
           </>
@@ -1970,6 +2003,20 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       )}
 
       {flashMsg && <div className="flash-msg">{flashMsg}</div>}
+
+      {/* ── Kick confirmation popup ── */}
+      {kickConfirm && (
+        <div className="kick-confirm-overlay" onClick={() => setKickConfirm(null)}>
+          <div className="kick-confirm-box" onClick={e => e.stopPropagation()}>
+            <div className="kick-confirm-title">Remove Player</div>
+            <div className="kick-confirm-msg">Remove <b>{kickConfirm}</b> from the game?</div>
+            <div className="kick-confirm-btns">
+              <button className="kick-confirm-cancel" onClick={() => setKickConfirm(null)}>Cancel</button>
+              <button className="kick-confirm-yes" onClick={() => { kickPlayer(kickConfirm); setKickConfirm(null); }}>Remove</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Scoreboard Modal ── */}
       {showScoreBoard && (() => {
@@ -2917,6 +2964,28 @@ html,body{font-family:'Nunito',sans-serif;background:var(--bg);color:var(--cream
   .floating-reactions{right:8px;}
   .fr-emoji{font-size:24px;}
 }
+
+/* ── My score bar ── */
+.my-score-bar-row{display:flex;align-items:center;gap:6px;padding:4px 0 2px;}
+.my-score-bar-track{flex:1;height:4px;background:rgba(255,255,255,0.08);border-radius:2px;overflow:hidden;}
+.my-score-label{font-size:10px;color:rgba(240,235,224,0.55);white-space:nowrap;min-width:60px;}
+.score-label-danger{color:rgba(230,126,34,0.9)!important;}
+.score-label-critical{color:rgba(231,76,60,0.9)!important;}
+
+/* ── Emoji keyboard input ── */
+.emoji-kbd-input{width:32px;height:32px;border-radius:8px;border:1px solid rgba(212,168,67,0.4);background:rgba(212,168,67,0.1);color:var(--gold);font-size:17px;text-align:center;padding:0;cursor:pointer;font-family:inherit;outline:none;}
+.emoji-kbd-input::placeholder{color:var(--gold);opacity:0.7;}
+
+/* ── Kick confirm popup ── */
+.kick-confirm-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;z-index:2000;}
+.kick-confirm-box{background:#0d2318;border:1px solid rgba(212,168,67,0.3);border-radius:16px;padding:24px 28px;max-width:280px;width:90%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.6);}
+.kick-confirm-title{font-size:15px;font-weight:800;color:var(--gold);margin-bottom:10px;letter-spacing:0.5px;}
+.kick-confirm-msg{font-size:13px;color:rgba(240,235,224,0.8);margin-bottom:20px;line-height:1.4;}
+.kick-confirm-btns{display:flex;gap:10px;justify-content:center;}
+.kick-confirm-cancel{flex:1;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.05);color:rgba(240,235,224,0.7);font-size:13px;font-weight:700;cursor:pointer;font-family:'Nunito',sans-serif;}
+.kick-confirm-yes{flex:1;padding:10px;border-radius:10px;border:none;background:linear-gradient(135deg,#c0392b,#e74c3c);color:#fff;font-size:13px;font-weight:800;cursor:pointer;font-family:'Nunito',sans-serif;}
+.kick-confirm-cancel:hover{background:rgba(255,255,255,0.1);}
+.kick-confirm-yes:hover{background:linear-gradient(135deg,#e74c3c,#c0392b);}
 
 /* ── Drag-to-discard ── */
 .card-drag-lift .card{box-shadow:0 20px 40px rgba(0,0,0,0.6),0 0 0 2px var(--gold)!important;filter:brightness(1.1);}
