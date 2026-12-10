@@ -1777,20 +1777,6 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
                 <VoiceIndicator playerName={myName} speakingUsers={speakingUsers} voiceUsers={voiceUsers} />
                 {(() => { const myLives = 5 - (gs.afkCounts?.[myName] || 0); return <span className={`afk-badge ${myLives <= 1 ? "afk-danger" : myLives <= 2 ? "afk-warn" : ""}`}>❤️{myLives}</span>; })()}
               </div>
-              {/* My score progress bar */}
-              {(() => {
-                const myScorePct = Math.min(100, (myScore / (gs.maxScore || 200)) * 100);
-                const myIsCritical = myScorePct >= 90;
-                const myIsDanger = myScorePct >= 75;
-                return (
-                  <div className="my-score-bar-row">
-                    <span className={`my-score-label ${myIsCritical ? "score-label-critical" : myIsDanger ? "score-label-danger" : ""}`}>{myScore} / {gs.maxScore} pts</span>
-                    <div className="my-score-bar-track">
-                      <div className={`opp-score-bar ${myIsCritical ? "bar-critical" : myIsDanger ? "bar-danger" : "bar-normal"}`} style={{ width: `${myScorePct}%` }} />
-                    </div>
-                  </div>
-                );
-              })()}
               <div className="my-actions">
                 {/* Penalty button — always shown when 7-chain active and it's your turn */}
                 {isMyTurn && penaltyActive && (
@@ -1937,6 +1923,17 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
               )}
             </div>
             <ChatInline messages={messages} myName={myName} sendMessage={sendMessage} />
+            {/* My score bar — thin strip at bottom of my-area */}
+            {(() => {
+              const myScorePct = Math.min(100, (myScore / (gs.maxScore || 200)) * 100);
+              const myIsCritical = myScorePct >= 90;
+              const myIsDanger = myScorePct >= 75;
+              return (
+                <div className="my-score-bar-track">
+                  <div className={`opp-score-bar ${myIsCritical ? "bar-critical" : myIsDanger ? "bar-danger" : "bar-normal"}`} style={{ width: `${myScorePct}%` }} />
+                </div>
+              );
+            })()}
           </>
         )}
       </div>
@@ -2934,11 +2931,7 @@ html,body{font-family:'Nunito',sans-serif;background:var(--bg);color:var(--cream
 }
 
 /* ── My score bar ── */
-.my-score-bar-row{display:flex;align-items:center;gap:6px;padding:4px 0 2px;}
-.my-score-bar-track{flex:1;height:4px;background:rgba(255,255,255,0.08);border-radius:2px;overflow:hidden;}
-.my-score-label{font-size:10px;color:rgba(240,235,224,0.55);white-space:nowrap;min-width:60px;}
-.score-label-danger{color:rgba(230,126,34,0.9)!important;}
-.score-label-critical{color:rgba(231,76,60,0.9)!important;}
+.my-score-bar-track{height:3px;background:rgba(255,255,255,0.08);border-radius:0 0 12px 12px;overflow:hidden;margin:6px -12px -10px;}
 
 /* ── Emoji keyboard input ── */
 .emoji-kbd-input{width:32px;height:32px;border-radius:8px;border:1px solid rgba(212,168,67,0.4);background:rgba(212,168,67,0.1);color:var(--gold);font-size:17px;text-align:center;padding:0;cursor:pointer;font-family:inherit;outline:none;}
