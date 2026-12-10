@@ -138,6 +138,76 @@ function genRoomCode() {
   return Math.random().toString(36).substring(2, 7).toUpperCase();
 }
 
+// ─── Bot AI helpers ───────────────────────────────────────────────────────────
+function getBotPersonality(botName) {
+  const num = parseInt(botName.replace("Bot ", "")) || 1;
+  return ["balanced", "aggressive", "conservative"][(num - 1) % 3];
+}
+
+// Chooses which card the bot should drop on a normal turn.
+// Prioritises high-value singles; keeps pairs/triples for tackle defense; never drops the joker.
+function botChooseDrop(hand, jokerRank, r, botName, personality) {
+  const rankCounts = {};
+  hand.forEach(c => { rankCounts[c.rank] = (rankCounts[c.rank] || 0) + 1; });
+
+  const opponents = (r.players || []).filter(p => !p.eliminated && p.name !== botName);
+  const minOpponentHandSize = opponents.length
+    ? Math.min(...opponents.map(p => (r.hands[p.name] || []).length))
+    : 99;
+  const underPressure = minOpponentHandSize <= 2; // someone may Show soon
+  const myScore = handScore(hand, jokerRank);
+
+  let best = null;
+  for (const card of hand) {
+    if (card.rank === jokerRank) continue; // joker is worth 0 — never drop voluntarily
+
+    const val = cardValue(card.rank);
+    const cnt = rankCounts[card.rank] || 1;
+    let priority = val;
+
+    // Protect triples strongly — they're our tackle shield against 7-chains
+    if (cnt >= 3) priority -= 20;
+    // Lightly protect pairs — potential future tackle
+    else if (cnt === 2) priority -= (personality === "conservative" ? 8 : 3);
+
+    // Dump more urgently when an opponent is about to call Show
+    if (underPressure) priority += 4;
+
+    // 7: offensive when score is high (we need to dump fast), defensive when low
+    if (card.rank === "7") priority += myScore >= 15 ? 2 : -6;
+
+    // J (skip): aggressive bots love skipping threatening players
+    if (card.rank === "J") priority += personality === "aggressive" ? 4 : 1;
+
+    if (!best || priority > best.priority) best = { card, priority };
+  }
+
+  return best?.card || hand[0]; // fallback: first card (e.g., hand of all jokers)
+}
+
+// Returns true if the bot should call Show right now.
+// Aggressive bots call Show at ≤3 if confirmed lowest; conservative bots only at 0.
+function botShouldCallShow(hand, jokerRank, r, botName, personality) {
+  const myScore = handScore(hand, jokerRank);
+  if (myScore === 0) return true;
+  if (myScore > 3) return false;
+
+  // Verify we're definitely the lowest — look at all opponents' actual hands
+  const opponents = (r.players || []).filter(p => !p.eliminated && p.name !== botName);
+  if (!opponents.every(p => handScore(r.hands[p.name] || [], jokerRank) > myScore)) return false;
+
+  if (personality === "aggressive") return myScore <= 3;
+  if (personality === "balanced") return myScore <= 1;
+  return false; // conservative: only 0, already handled above
+}
+
+// Variable think-time per personality so bots don't all respond identically
+function botThinkTime(personality) {
+  const ranges = { aggressive: [800, 1300], balanced: [1100, 1700], conservative: [1500, 2200] };
+  const [lo, hi] = ranges[personality] || [1000, 1500];
+  return lo + Math.random() * (hi - lo);
+}
+
 // ─── Firebase helpers ─────────────────────────────────────────────────────────
 async function roomGet(roomId) {
   try {
@@ -911,7 +981,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
     await roomSet(roomId, r);
   };
 
-  // ── Bot: execute a full turn ──
+  // ── Bot: execute a full turn — tries Groq AI, falls back to rule-based ──
   const executeBotTurn = async (botName) => {
     const r = await roomGet(roomId);
     if (!r || r.roundOver || r.currentPlayerName !== botName) return;
@@ -923,10 +993,153 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
     const aPlayers = r.players.filter(p => !p.eliminated);
     const curIdx = r.currentPlayer % Math.max(aPlayers.length, 1);
     let skipCount = 0;
+    const personality = getBotPersonality(botName);
 
-    // ── Call Show when bot hand sums to 0 ──
-    const botCount = handScore(hand, r.jokerRank);
-    if (botCount === 0 && !(r.sevenPenalty || 0) && !r._awaitingDraw) {
+    // Shared helper: advance turn and persist to Firebase
+    const finalizeTurn = async (sc = 0) => {
+      r.currentPlayer = computeNext(curIdx, sc, aPlayers.length);
+      r.currentPlayerName = aPlayers[r.currentPlayer]?.name;
+      r.turnStartedAt = Date.now();
+      r._awaitingDraw = null;
+      await roomSet(roomId, r);
+    };
+
+    // ── Ask Groq for the move ──
+    let aiMove = null;
+    try {
+      const opponents = r.players
+        .filter(p => !p.eliminated && p.name !== botName)
+        .map(p => ({ name: p.name, handSize: (r.hands[p.name] || []).length, score: p.score }));
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 3000);
+      const resp = await fetch("/api/bot-move", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hand: hand.map(c => ({ rank: c.rank, suit: c.suit, id: c.id })),
+          jokerRank: r.jokerRank || null,
+          lastDropRank: r.lastDropRank || null,
+          sevenPenalty: r.sevenPenalty || 0,
+          myScore: handScore(hand, r.jokerRank),
+          opponents,
+          myTotalScore: r.players.find(p => p.name === botName)?.score || 0,
+          maxScore: r.maxScore || 25,
+        }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(tid);
+      if (resp.ok) aiMove = (await resp.json()).move;
+    } catch { /* timeout / network — fall through to rule-based */ }
+
+    // ── Execute AI move ──
+    if (aiMove?.action === "show") {
+      let newPlayers = r.players.map(p => {
+        if (p.eliminated) return p;
+        const add = p.name === botName ? 0 : handScore(r.hands[p.name] || [], r.jokerRank);
+        return { ...p, score: p.score + add, lastAdd: add };
+      });
+      newPlayers = newPlayers.map(p => ({ ...p, eliminated: p.eliminated || p.score >= r.maxScore }));
+      const remaining = newPlayers.filter(p => !p.eliminated);
+      const gameOver = remaining.length <= 1;
+      const hostElim = newPlayers.find(p => p.name === r.host)?.eliminated;
+      if (hostElim && remaining.length > 0) r.host = remaining.reduce((a, b) => a.score <= b.score ? a : b).name;
+      r.players = newPlayers;
+      r.showCaller = botName;
+      r.roundOver = true; r.gameOver = gameOver;
+      r.winner = gameOver ? (remaining[0]?.name || null) : null;
+      const roundScores = {};
+      r.players.forEach(p => { roundScores[p.name] = p.lastAdd ?? 0; });
+      r.roundHistory = [...(r.roundHistory || []), { round: r.round, scores: roundScores }];
+      const ms = handScore(hand, r.jokerRank);
+      r.log = [ms === 0 ? `🤖 ${botName} called SHOW! 🎉` : `🤖 ${botName} called SHOW with ${ms}! 😈`, ...(r.log || []).slice(0, 14)];
+      await roomSet(roomId, r);
+      return;
+    }
+
+    if (aiMove?.action === "forward_sevens") {
+      const sevens = hand.filter(c => c.rank === "7");
+      if (sevens.length > 0) {
+        sevens.forEach(s => hand.splice(hand.findIndex(c => c.id === s.id), 1));
+        r.discardPile = [...sevens, ...(r.discardPile || [])];
+        r.sevenPenalty = (r.sevenPenalty || 0) + sevens.length;
+        r.lastDropRank = "7";
+        if (!hand.length) { reshuffleIfNeeded(r); if (r.drawPile.length > 0) hand.push(r.drawPile.shift()); }
+        r.hands[botName] = hand;
+        r.log = [`🤖 ${botName} forwarded ${sevens.length} seven(s) 🔥`, ...(r.log || []).slice(0, 14)];
+        await finalizeTurn(); return;
+      }
+      aiMove = null; // sevens gone already — fall through
+    }
+
+    if (aiMove?.action === "tackle") {
+      const tRank = aiMove.rank;
+      const tCards = hand.filter(c => c.rank === tRank).slice(0, 3);
+      if (tCards.length >= 3) {
+        tCards.forEach(c => hand.splice(hand.findIndex(x => x.id === c.id), 1));
+        r.discardPile = [...tCards, ...(r.discardPile || [])];
+        r.sevenPenalty = 0; r.lastDropRank = tRank;
+        reshuffleIfNeeded(r);
+        if (r.drawPile.length > 0) hand.push(r.drawPile.shift());
+        r.hands[botName] = hand;
+        r.log = [`🤖 ${botName} tackled 7-chain with ${tRank}s 💪`, ...(r.log || []).slice(0, 14)];
+        await finalizeTurn(); return;
+      }
+      aiMove = null; // tackle invalid — fall through
+    }
+
+    if (aiMove?.action === "take_penalty") {
+      const pen = (r.sevenPenalty || 0) * 2;
+      reshuffleIfNeeded(r);
+      for (let i = 0; i < pen && r.drawPile.length > 0; i++) { hand.push(r.drawPile.shift()); reshuffleIfNeeded(r); }
+      r.sevenPenalty = 0; r.lastDropRank = null;
+      r.hands[botName] = hand;
+      r.log = [`🤖 ${botName} took ${pen} penalty cards`, ...(r.log || []).slice(0, 14)];
+      await finalizeTurn(); return;
+    }
+
+    if (aiMove?.action === "clash") {
+      const ldr = r.lastDropRank;
+      const clashCards = hand.filter(c => c.rank === ldr);
+      if (clashCards.length > 0) {
+        clashCards.forEach(c => hand.splice(hand.findIndex(x => x.id === c.id), 1));
+        r.discardPile = [...clashCards, ...(r.discardPile || [])];
+        r.lastDropRank = ldr;
+        if (!hand.length) { reshuffleIfNeeded(r); if (r.drawPile.length > 0) hand.push(r.drawPile.shift()); }
+        r.hands[botName] = hand;
+        r.log = [`🤖 ${botName} clash-dropped ${clashCards.map(c => c.rank + c.suit).join(",")} ⚡`, ...(r.log || []).slice(0, 14)];
+        await finalizeTurn(); return;
+      }
+      aiMove = null; // clash no longer valid — fall through
+    }
+
+    if (aiMove?.action === "drop") {
+      const cid = aiMove.cardId;
+      const cstr = aiMove.card;
+      let di = cid ? hand.findIndex(c => c.id === cid) : -1;
+      if (di === -1 && cstr) di = hand.findIndex(c => `${c.rank}${c.suit}` === cstr);
+      if (di === -1) di = 0;
+      const dropped = hand.splice(di, 1)[0];
+      r.discardPile = [dropped, ...(r.discardPile || [])];
+      r.lastDropRank = dropped.rank;
+      if (dropped.rank === "7") {
+        r.sevenPenalty = (r.sevenPenalty || 0) + 1;
+        if (!hand.length) { reshuffleIfNeeded(r); if (r.drawPile.length > 0) hand.push(r.drawPile.shift()); }
+      } else if (dropped.rank === "J") {
+        skipCount = 1;
+        if (!hand.length) { reshuffleIfNeeded(r); if (r.drawPile.length > 0) hand.push(r.drawPile.shift()); }
+      } else {
+        reshuffleIfNeeded(r);
+        if (r.drawPile.length > 0) hand.push(r.drawPile.shift());
+      }
+      r.hands[botName] = hand;
+      r.log = [`🤖 ${botName} dropped ${dropped.rank}${dropped.suit}`, ...(r.log || []).slice(0, 14)];
+      await finalizeTurn(skipCount); return;
+    }
+
+    // ── Rule-based fallback (Groq unavailable or returned invalid action) ──
+
+    // ── Call Show? (personality-aware: aggressive bots bluff-show at low counts) ──
+    if (!(r.sevenPenalty || 0) && !r._awaitingDraw && botShouldCallShow(hand, r.jokerRank, r, botName, personality)) {
       let newPlayers = r.players.map(p => {
         if (p.eliminated) return p;
         const add = p.name === botName ? 0 : handScore(r.hands[p.name] || [], r.jokerRank);
@@ -946,19 +1159,26 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       const roundScores = {};
       r.players.forEach(p => { roundScores[p.name] = p.lastAdd != null ? p.lastAdd : 0; });
       r.roundHistory = [...(r.roundHistory || []), { round: r.round, scores: roundScores }];
-      r.log = [`🤖 ${botName} hit SHOW with count 0! 🎉`, ...(r.log || []).slice(0, 14)];
+      const myScore = handScore(hand, r.jokerRank);
+      r.log = [myScore === 0 ? `🤖 ${botName} called SHOW! 🎉` : `🤖 ${botName} called SHOW with ${myScore}! 😈`, ...(r.log || []).slice(0, 14)];
       await roomSet(roomId, r);
       return;
     }
 
-    // ── 7-penalty: counter or take penalty ──
+    // ── 7-penalty: smart counter decision ──
     if ((r.sevenPenalty || 0) > 0) {
       const sevens = hand.filter(c => c.rank === "7");
       const rankCounts = {};
       hand.forEach(c => { rankCounts[c.rank] = (rankCounts[c.rank] || 0) + 1; });
       const tackleRank = Object.keys(rankCounts).find(rk => rankCounts[rk] >= 3 && rk !== "7");
+      const pen = r.sevenPenalty * 2;
+      const myScore = handScore(hand, r.jokerRank);
 
-      if (sevens.length > 0) {
+      // Aggressive: always forward if possible. Others: forward if penalty is large or score is high.
+      // If score is very low and penalty is small, taking cards might be acceptable.
+      const preferForward = personality === "aggressive" || pen > 4 || myScore >= 12;
+
+      if (sevens.length > 0 && (preferForward || !tackleRank)) {
         sevens.forEach(s => hand.splice(hand.findIndex(c => c.id === s.id), 1));
         r.discardPile = [...sevens, ...(r.discardPile || [])];
         r.sevenPenalty = (r.sevenPenalty || 0) + sevens.length;
@@ -975,7 +1195,6 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
         if (r.drawPile.length > 0) hand.push(r.drawPile.shift());
         r.log = [`🤖 ${botName} tackled 7-chain with ${tackleCards.map(c => c.rank + c.suit).join(",")}`, ...(r.log || []).slice(0, 14)];
       } else {
-        const pen = r.sevenPenalty * 2;
         reshuffleIfNeeded(r);
         for (let i = 0; i < pen && r.drawPile.length > 0; i++) { hand.push(r.drawPile.shift()); reshuffleIfNeeded(r); }
         r.sevenPenalty = 0;
@@ -986,30 +1205,38 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
     } else {
       // ── Normal turn ──
       const lastDR = r.lastDropRank;
+      const myScore = handScore(hand, r.jokerRank);
 
-      // Try clash first (drop same rank as last dropped card — no draw needed)
+      // Smart clash: only clash when the card is worth dropping (high value or under pressure)
+      // and it won't break up our only triple (our tackle shield).
       if (lastDR && lastDR !== "7" && lastDR !== "J") {
         const clashCards = hand.filter(c => c.rank === lastDR);
         if (clashCards.length > 0) {
-          clashCards.forEach(c => hand.splice(hand.findIndex(x => x.id === c.id), 1));
-          r.discardPile = [...clashCards, ...(r.discardPile || [])];
-          r.lastDropRank = lastDR;
-          if (!hand.length) { reshuffleIfNeeded(r); if (r.drawPile.length > 0) hand.push(r.drawPile.shift()); }
-          r.hands[botName] = hand;
-          r.log = [`🤖 ${botName} clash-dropped ${clashCards.map(c => c.rank + c.suit).join(",")} ⚡`, ...(r.log || []).slice(0, 14)];
-          r.currentPlayer = computeNext(curIdx, 0, aPlayers.length);
-          r.currentPlayerName = aPlayers[r.currentPlayer]?.name;
-          r.turnStartedAt = Date.now();
-          r._awaitingDraw = null;
-          await roomSet(roomId, r);
-          return;
+          const rankCounts = {};
+          hand.forEach(c => { rankCounts[c.rank] = (rankCounts[c.rank] || 0) + 1; });
+          const breaksSoleTackle = rankCounts[lastDR] === 3 &&
+            !Object.keys(rankCounts).some(rk => rk !== lastDR && rankCounts[rk] >= 3);
+          const clashVal = cardValue(lastDR);
+          const shouldClash = !breaksSoleTackle && (
+            personality === "aggressive" ||
+            clashVal >= 7 || myScore >= 20 ||
+            (personality === "balanced" && clashVal >= 5)
+          );
+          if (shouldClash) {
+            clashCards.forEach(c => hand.splice(hand.findIndex(x => x.id === c.id), 1));
+            r.discardPile = [...clashCards, ...(r.discardPile || [])];
+            r.lastDropRank = lastDR;
+            if (!hand.length) { reshuffleIfNeeded(r); if (r.drawPile.length > 0) hand.push(r.drawPile.shift()); }
+            r.hands[botName] = hand;
+            r.log = [`🤖 ${botName} clash-dropped ${clashCards.map(c => c.rank + c.suit).join(",")} ⚡`, ...(r.log || []).slice(0, 14)];
+            await finalizeTurn(); return;
+          }
         }
       }
 
-      // Drop highest-value card
-      const highestIdx = hand.reduce((maxI, c, i) =>
-        (c.rank === r.jokerRank ? 0 : cardValue(c.rank)) > (hand[maxI].rank === r.jokerRank ? 0 : cardValue(hand[maxI].rank)) ? i : maxI, 0);
-      const dropped = hand.splice(highestIdx, 1)[0];
+      // Smart drop: AI-scored card selection (keeps pairs/triples, dumps high singles)
+      const dropped = botChooseDrop(hand, r.jokerRank, r, botName, personality);
+      hand.splice(hand.findIndex(x => x.id === dropped.id), 1);
       r.discardPile = [dropped, ...(r.discardPile || [])];
       r.lastDropRank = dropped.rank;
 
@@ -1027,11 +1254,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       r.log = [`🤖 ${botName} dropped ${dropped.rank}${dropped.suit}`, ...(r.log || []).slice(0, 14)];
     }
 
-    r.currentPlayer = computeNext(curIdx, skipCount, aPlayers.length);
-    r.currentPlayerName = aPlayers[r.currentPlayer]?.name;
-    r.turnStartedAt = Date.now();
-    r._awaitingDraw = null;
-    await roomSet(roomId, r);
+    await finalizeTurn(skipCount);
   };
 
   // ── Trigger bot turns (host only) ──
@@ -1052,7 +1275,8 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
     const curBot = aPlayers.find(p => p.name === gs.currentPlayerName && p.isBot);
     if (!curBot) return;
 
-    const t = setTimeout(() => executeBotTurn(gs.currentPlayerName), 1400);
+    const delay = botThinkTime(getBotPersonality(gs.currentPlayerName));
+    const t = setTimeout(() => executeBotTurn(gs.currentPlayerName), delay);
     return () => clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gs?.currentPlayerName, gs?._awaitingDraw, gs?.roundOver, gs?.gameOver, gs?.turnStartedAt]);
