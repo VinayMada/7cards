@@ -2549,8 +2549,8 @@ html,body{font-family:'Nunito',sans-serif;background:var(--bg);color:var(--cream
 .sub-btn:hover{transform:translateY(-1px);filter:brightness(1.1);}
 .sub-msg{font-size:13px;color:#f0c96a;text-align:center;margin:8px 0 0;padding:6px 10px;background:rgba(212,168,67,0.1);border-radius:6px;}
 /* ── Inline Chat ── */
-.chat-inline{border-top:1px solid rgba(212,168,67,0.12);margin-top:6px;padding-top:6px;}
-.chat-inline-messages{height:110px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;padding:0 4px 4px;}
+.chat-inline{border-top:1px solid rgba(212,168,67,0.12);margin-top:6px;padding-top:6px;position:relative;}
+.chat-inline-messages{position:absolute;bottom:100%;left:0;right:0;height:130px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;padding:6px 8px;background:rgba(8,15,13,0.95);border:1px solid rgba(212,168,67,0.18);border-radius:10px 10px 0 0;margin-bottom:0;z-index:50;}
 .chat-inline-empty{font-size:11px;color:rgba(240,235,224,0.25);text-align:center;margin:auto;}
 .chat-inline-msg{display:flex;align-items:baseline;gap:5px;flex-wrap:wrap;}
 .chat-inline-name{font-size:10px;font-weight:700;color:rgba(212,168,67,0.7);text-transform:uppercase;letter-spacing:0.4px;flex-shrink:0;}
