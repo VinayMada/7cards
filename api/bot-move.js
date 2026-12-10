@@ -137,7 +137,7 @@ Examples:
         "Authorization": `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: "openai/gpt-oss-120b",
+        model: "qwen/qwen3.8-27b",
         messages: [{ role: "user", content: prompt }],
         temperature: 0.3,
         max_tokens: 150,
@@ -155,8 +155,9 @@ Examples:
 
     let move;
     try {
-      // Extract JSON object from response (model may wrap it in text)
-      const jsonMatch = content.match(/\{[^{}]*\}/);
+      // Strip <think>...</think> blocks (Qwen reasoning mode), then extract JSON
+      const stripped = content.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+      const jsonMatch = stripped.match(/\{[\s\S]*?\}/);
       if (!jsonMatch) throw new Error("no JSON found");
       move = JSON.parse(jsonMatch[0]);
     } catch {
