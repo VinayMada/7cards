@@ -140,8 +140,7 @@ Examples:
         model: "openai/gpt-oss-120b",
         messages: [{ role: "user", content: prompt }],
         temperature: 0.3,
-        max_tokens: 100,
-        response_format: { type: "json_object" },
+        max_tokens: 150,
       }),
     });
 
@@ -155,8 +154,14 @@ Examples:
     if (!content) return res.status(502).json({ error: "Empty Groq response" });
 
     let move;
-    try { move = JSON.parse(content); }
-    catch { return res.status(502).json({ error: "Non-JSON Groq response", raw: content }); }
+    try {
+      // Extract JSON object from response (model may wrap it in text)
+      const jsonMatch = content.match(/\{[^{}]*\}/);
+      if (!jsonMatch) throw new Error("no JSON found");
+      move = JSON.parse(jsonMatch[0]);
+    } catch {
+      return res.status(502).json({ error: "Non-JSON Groq response", raw: content });
+    }
 
     // Validate action is in the available set
     const validActions = actions.map(a => a.action);
