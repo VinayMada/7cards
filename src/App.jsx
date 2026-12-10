@@ -126,12 +126,15 @@ function reshuffleIfNeeded(r) {
   }
 }
 
-// Compute next player after skipping N players.
-// If skipCount >= all other players, dropper plays again.
+// Compute next player after skipping N players (Jacks).
+// The dropper is NEVER a skip target — only the other (totalPlayers-1) players cycle.
+// skipCount=0 → normal next player; skipCount>0 → J-skip logic.
 function computeNext(curIdx, skipCount, totalPlayers) {
   if (totalPlayers <= 1) return curIdx;
-  if (skipCount >= totalPlayers - 1) return curIdx; // all others skipped
-  return (curIdx + 1 + skipCount) % totalPlayers;
+  if (skipCount === 0) return (curIdx + 1) % totalPlayers;
+  const others = totalPlayers - 1;
+  const lastSkipped = (curIdx + 1 + (skipCount - 1) % others) % totalPlayers;
+  return (lastSkipped + 1) % totalPlayers;
 }
 
 function genRoomCode() {
@@ -996,7 +999,9 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
     const personality = getBotPersonality(botName);
 
     // Shared helper: advance turn and persist to Firebase
-    const finalizeTurn = async (sc = 0) => {
+    // fromAI=true appends ✨ to the latest log entry so players can see AI was used
+    const finalizeTurn = async (sc = 0, fromAI = false) => {
+      if (fromAI && r.log?.[0]) r.log[0] += " ✨";
       r.currentPlayer = computeNext(curIdx, sc, aPlayers.length);
       r.currentPlayerName = aPlayers[r.currentPlayer]?.name;
       r.turnStartedAt = Date.now();
@@ -1051,7 +1056,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       r.players.forEach(p => { roundScores[p.name] = p.lastAdd ?? 0; });
       r.roundHistory = [...(r.roundHistory || []), { round: r.round, scores: roundScores }];
       const ms = handScore(hand, r.jokerRank);
-      r.log = [ms === 0 ? `🤖 ${botName} called SHOW! 🎉` : `🤖 ${botName} called SHOW with ${ms}! 😈`, ...(r.log || []).slice(0, 14)];
+      r.log = [ms === 0 ? `🤖 ${botName} called SHOW! 🎉 ✨` : `🤖 ${botName} called SHOW with ${ms}! 😈 ✨`, ...(r.log || []).slice(0, 14)];
       await roomSet(roomId, r);
       return;
     }
@@ -1066,7 +1071,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
         if (!hand.length) { reshuffleIfNeeded(r); if (r.drawPile.length > 0) hand.push(r.drawPile.shift()); }
         r.hands[botName] = hand;
         r.log = [`🤖 ${botName} forwarded ${sevens.length} seven(s) 🔥`, ...(r.log || []).slice(0, 14)];
-        await finalizeTurn(); return;
+        await finalizeTurn(0, true); return;
       }
       aiMove = null; // sevens gone already — fall through
     }
@@ -1082,7 +1087,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
         if (r.drawPile.length > 0) hand.push(r.drawPile.shift());
         r.hands[botName] = hand;
         r.log = [`🤖 ${botName} tackled 7-chain with ${tRank}s 💪`, ...(r.log || []).slice(0, 14)];
-        await finalizeTurn(); return;
+        await finalizeTurn(0, true); return;
       }
       aiMove = null; // tackle invalid — fall through
     }
@@ -1094,7 +1099,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       r.sevenPenalty = 0; r.lastDropRank = null;
       r.hands[botName] = hand;
       r.log = [`🤖 ${botName} took ${pen} penalty cards`, ...(r.log || []).slice(0, 14)];
-      await finalizeTurn(); return;
+      await finalizeTurn(0, true); return;
     }
 
     if (aiMove?.action === "clash") {
@@ -1107,7 +1112,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
         if (!hand.length) { reshuffleIfNeeded(r); if (r.drawPile.length > 0) hand.push(r.drawPile.shift()); }
         r.hands[botName] = hand;
         r.log = [`🤖 ${botName} clash-dropped ${clashCards.map(c => c.rank + c.suit).join(",")} ⚡`, ...(r.log || []).slice(0, 14)];
-        await finalizeTurn(); return;
+        await finalizeTurn(ldr === "J" ? clashCards.length : 0, true); return;
       }
       aiMove = null; // clash no longer valid — fall through
     }
@@ -1133,7 +1138,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       }
       r.hands[botName] = hand;
       r.log = [`🤖 ${botName} dropped ${dropped.rank}${dropped.suit}`, ...(r.log || []).slice(0, 14)];
-      await finalizeTurn(skipCount); return;
+      await finalizeTurn(skipCount, true); return;
     }
 
     // ── Rule-based fallback (Groq unavailable or returned invalid action) ──
@@ -1229,7 +1234,8 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
             if (!hand.length) { reshuffleIfNeeded(r); if (r.drawPile.length > 0) hand.push(r.drawPile.shift()); }
             r.hands[botName] = hand;
             r.log = [`🤖 ${botName} clash-dropped ${clashCards.map(c => c.rank + c.suit).join(",")} ⚡`, ...(r.log || []).slice(0, 14)];
-            await finalizeTurn(); return;
+            const clashSkip = lastDR === "J" ? clashCards.length : 0;
+            await finalizeTurn(clashSkip); return;
           }
         }
       }
@@ -1445,7 +1451,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
           </span>
         </div>
         <div className="tb-right">
-          <span className="tb-score">My Score: <b>{myScore}</b></span>
+          <span className="tb-score">My Score: <b>{myScore}</b><span className="tb-maxscore"> / {gs.maxScore}</span></span>
           <button className="scores-icon-btn" onClick={() => setShowScoreBoard(true)} title="Round Scores">📊</button>
         </div>
       </div>
@@ -2145,6 +2151,7 @@ html,body{font-family:'Nunito',sans-serif;background:var(--bg);color:var(--cream
 .tb-right{flex-shrink:0;}
 .tb-score{font-size:11px;}
 .tb-score b{color:var(--gold);}
+.tb-maxscore{opacity:0.45;font-size:10px;}
 .tb-cur-player{font-size:10px;color:rgba(240,235,224,0.55);font-weight:600;letter-spacing:0.5px;}
 .tb-cur-me{color:#2ecc71!important;}
 .sc-label{font-size:9px;color:rgba(240,235,224,0.5);}
