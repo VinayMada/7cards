@@ -628,9 +628,6 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   const prevHandIdsRef = useRef(new Set()); // tracks card IDs for deal animation
   const prevPlayerRef = useRef(null); // tracks currentPlayerName for your-turn sound
   const prevPenaltyRef = useRef(0); // tracks sevenPenalty for chain sound
-  const [dragActive, setDragActive] = useState(null); // {idx, dy} — drag-to-discard
-  const dragStateRef = useRef(null); // tracks touch start position
-  const selOverrideRef = useRef(null); // drag handler passes explicit selection to doAction
   const [kickConfirm, setKickConfirm] = useState(null); // playerName pending kick confirm
   const emojiInputRef = useRef(null); // hidden input for native emoji keyboard
   const { messages, sendMessage } = useChat(roomId);
@@ -799,8 +796,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   // Phase 1: Drop the cards. If a draw is needed, pause and let player choose source.
   // Phase 2 (drawFromPile / drawFromDiscard): complete the turn.
   const doAction = async () => {
-    const sel = selOverrideRef.current ?? selected;
-    selOverrideRef.current = null;
+    const sel = selected;
     if (!isMyTurn || sel.length === 0 || gs.roundOver) return;
     const r = await roomGet(roomId);
     if (!r || r.roundOver) return;
@@ -1681,7 +1677,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
             </div>
           </div>
           {/* Discard pile — shows top card; during pendingDraw highlights previous player's card */}
-          <div className={`felt-group ${dragActive && dragActive.dy < -70 ? "felt-drop-active" : ""}`}>
+          <div className="felt-group">
             <div className="felt-label">
               DISCARD {isMyTurn && lastDropRank && !penaltyActive && !pendingDraw ? <span className="clash-badge">⚡ CLASH</span> : ""}
             </div>
@@ -1894,43 +1890,16 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
                 const canClash = !pendingDraw && isMyTurn && !penaltyActive && lastDropRank
                   && card.rank === lastDropRank && card.rank !== "7" && card.rank !== "J";
                 const canCounter = !pendingDraw && isMyTurn && penaltyActive && card.rank === "7";
-                const isDragging = dragActive?.idx === displayIdx;
-                const dragDy = isDragging ? Math.max(dragActive.dy, -110) : 0;
-                const isReadyToDrop = isDragging && dragActive.dy < -70;
                 return (
                   <div
                     key={card.id}
-                    className={`card-wrap ${canClash ? "clash-highlight" : ""} ${canCounter ? "counter-highlight" : ""} ${isDragging ? "card-drag-lift" : ""} ${isReadyToDrop ? "card-drag-ready" : ""}`}
+                    className={`card-wrap ${canClash ? "clash-highlight" : ""} ${canCounter ? "counter-highlight" : ""}`}
                     style={{
-                      transform: isDragging ? `translateY(${dragDy}px) scale(1.08)` : isSelected ? "translateY(-8px)" : "none",
-                      zIndex: isDragging ? orderedHand.length + 20 : isSelected ? orderedHand.length + 10 : displayIdx + 1,
-                      transition: isDragging ? "none" : "transform 0.15s ease",
+                      transform: isSelected ? "translateY(-8px)" : "none",
+                      zIndex: isSelected ? orderedHand.length + 10 : displayIdx + 1,
+                      transition: "transform 0.15s ease",
                     }}
-                    onTouchStart={isMyTurn && !pendingDraw ? (e) => {
-                      const t = e.touches[0];
-                      dragStateRef.current = { idx: displayIdx, startY: t.clientY, startX: t.clientX };
-                    } : undefined}
-                    onTouchMove={isMyTurn && !pendingDraw ? (e) => {
-                      const d = dragStateRef.current;
-                      if (!d || d.idx !== displayIdx) return;
-                      const t = e.touches[0];
-                      const dy = t.clientY - d.startY;
-                      const dx = Math.abs(t.clientX - d.startX);
-                      if (dy < -25 && dx < 60) { e.preventDefault(); setDragActive({ idx: displayIdx, dy }); }
-                      else if (dy > 15) { dragStateRef.current = null; setDragActive(null); }
-                    } : undefined}
-                    onTouchEnd={isMyTurn && !pendingDraw ? () => {
-                      const d = dragStateRef.current;
-                      const da = dragActive;
-                      dragStateRef.current = null; setDragActive(null);
-                      if (d && da && da.idx === displayIdx && da.dy < -70) {
-                        selOverrideRef.current = [displayIdx];
-                        doAction();
-                      } else if (!isDragging) {
-                        toggleSelect(displayIdx);
-                      }
-                    } : undefined}
-                    onClick={isMyTurn && !pendingDraw && !dragActive ? () => toggleSelect(displayIdx) : undefined}
+                    onClick={isMyTurn && !pendingDraw ? () => toggleSelect(displayIdx) : undefined}
                   >
                     <CardFace
                       card={card}
@@ -1939,9 +1908,8 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
                       isJoker={card.rank === jokerRank}
                       isNew={newCardIds.has(card.id)}
                     />
-                    {isReadyToDrop && <div className="drag-drop-hint">Release!</div>}
-                    {canClash && !isDragging && <span className="card-tip clash-tip">⚡</span>}
-                    {canCounter && !isDragging && <span className="card-tip counter-tip">🛡</span>}
+                    {canClash && <span className="card-tip clash-tip">⚡</span>}
+                    {canCounter && <span className="card-tip counter-tip">🛡</span>}
                   </div>
                 );
               })}
