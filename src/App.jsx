@@ -289,62 +289,20 @@ function CardFace({ card, selected, onClick, small, faceDown, isJoker, isNew }) 
 }
 
 // ─── Lobby ────────────────────────────────────────────────────────────────────
-const TUTORIAL_STEPS = [
-  {
-    title: "Welcome to LowCard! 🃏",
-    desc: "LowCard is a fast-paced multiplayer card game. Your goal is simple — keep your hand score as LOW as possible and be the first to call SHOW.",
-    icon: "🃏",
-  },
-  {
-    title: "Card Values",
-    desc: "A = 1 pt · 2–9 = face value · 10, J, Q, K = 10 pts · Joker = 0 pts (the best card!). Lower your total hand score = better position.",
-    icon: "🔢",
-  },
-  {
-    title: "Your Turn — Drop a Card",
-    desc: "Each turn, tap a card to select it, then press DROP. You then draw one new card from either the draw pile or the discard pile. Choose wisely!",
-    icon: "👆",
-  },
-  {
-    title: "Multi-Select & Drop",
-    desc: "You can select multiple cards of the SAME rank and drop them all at once. Dropping more cards = drawing fewer cards = better hand management.",
-    icon: "✌️",
-  },
-  {
-    title: "Clash — Skip Drawing!",
-    desc: "If the last player dropped a 5, and you also have a 5 — you can CLASH! Drop your 5 without drawing any card. Great for dumping high-value cards fast.",
-    icon: "⚡",
-  },
-  {
-    title: "The 7 Chain ☠️",
-    desc: "Dropping a 7 starts a chain! The next player must drop their own 7s (extending the chain) OR tackle with 3+ same-rank cards, OR draw penalty cards (7-chain count × 2).",
-    icon: "7️⃣",
-  },
-  {
-    title: "Jack — Skip a Player!",
-    desc: "Dropping a J skips the next player's turn. Drop 2 Js to skip 2 players. The person who dropped the J is NEVER skipped by their own Jacks.",
-    icon: "🃏",
-  },
-  {
-    title: "Hit SHOW! 🎯",
-    desc: "When your hand score is 5 or below, you can call SHOW. Everyone else adds their hand score to their total. You add 0. Only call SHOW if you're confident you're the lowest!",
-    icon: "🎯",
-  },
-  {
-    title: "Scoring & Elimination",
-    desc: "After each round, everyone adds their hand score to their total. Reach the elimination limit and you're OUT. Last player standing wins the game!",
-    icon: "💀",
-  },
-  {
-    title: "Voice & Reactions",
-    desc: "Use the mic button to join voice chat and talk while you play. Tap 😄 to send emoji reactions. Chat is available at the bottom of your hand area.",
-    icon: "🎙️",
-  },
-  {
-    title: "You're Ready! 🏆",
-    desc: "Create a room, share the code with friends, and start playing. Good luck — may the lowest hand win!",
-    icon: "🏆",
-  },
+// Tutorial steps for in-game interactive tutorial
+const TUT_GAME_STEPS = [
+  { msg: "Welcome to LowCard! 🃏", sub: "Let's play a quick practice round. Watch and follow along!", auto: 2800 },
+  { msg: "These are your cards", sub: "☝️ Tap any card to select it!", waitFor: "select", target: "hand" },
+  { msg: "Card selected!", sub: "👆 Now tap the DROP button to play it.", waitFor: "drop", target: "actions" },
+  { msg: "Great drop! Now draw", sub: "👆 Tap DRAW PILE or take the top DISCARD card.", waitFor: "draw", target: "table" },
+  { msg: "Perfect! That's one full turn ✅", sub: "Select → Drop → Draw. Repeat each turn!", auto: 3000 },
+  { msg: "Your opponent is here 👆", sub: "See their card count and score. Yours must stay lower!", auto: 3500, target: "opp" },
+  { msg: "Your score bar 📊", sub: "Green = safe · Yellow = warning · Red = danger! Keep it short.", auto: 3500, target: "score-bar" },
+  { msg: "⚡ Clash — free drop!", sub: "When ⚡ flashes, you have a matching rank. Drop it free, no drawing needed!", auto: 3500 },
+  { msg: "7️⃣ Seven chain", sub: "Drop a 7 to force opponents to draw. They must counter with 7s or tackle with 3+ same rank.", auto: 3500 },
+  { msg: "🃏 Jack Skip", sub: "Drop a J to skip the next player's turn. Stack Jacks to skip more!", auto: 3500 },
+  { msg: "🎯 Calling SHOW", sub: "When your count is 5 or less, hit SHOW to end the round!", auto: 3500 },
+  { msg: "🏆 Tutorial Complete!", sub: "You're ready! Exit and create a real room to play with friends.", done: true },
 ];
 
 const RULES = [
@@ -371,7 +329,6 @@ function Lobby({ onJoin }) {
   const [maxScore, setMaxScore] = useState(200);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(false);
-  const [tutorialStep, setTutorialStep] = useState(null); // null = closed, 0..N = step index
   const [showRulebook, setShowRulebook] = useState(false);
 
   const handleCreate = async () => {
@@ -385,6 +342,23 @@ function Lobby({ onJoin }) {
     };
     await roomSet(code, room);
     onJoin(code, name.trim(), true);
+    setLoading(false);
+  };
+
+  const handleStartTutorial = async () => {
+    if (!name.trim()) return setErr("Enter your name first to start the tutorial");
+    setLoading(true); setErr("");
+    const code = genRoomCode();
+    const room = {
+      code, host: name.trim(), maxPlayers: 2, numSets: 1, maxScore: 200,
+      players: [
+        { name: name.trim(), score: 0, eliminated: false },
+        { name: "Bot 1", score: 0, eliminated: false, isBot: true },
+      ],
+      phase: "lobby", log: ["Tutorial room created."],
+    };
+    await roomSet(code, room);
+    onJoin(code, name.trim(), true, true); // last param = isTutorial
     setLoading(false);
   };
 
@@ -461,35 +435,10 @@ function Lobby({ onJoin }) {
         )}
         <p className="lobby-hint">Share the room code with friends — works on any device!</p>
         <div className="lobby-extra-btns">
-          <button className="lobby-extra-btn" onClick={() => setTutorialStep(0)}>📖 Start Tutorial</button>
+          <button className="lobby-extra-btn" onClick={handleStartTutorial} disabled={loading}>🎮 Start Tutorial</button>
           <button className="lobby-extra-btn" onClick={() => setShowRulebook(true)}>📋 Rulebook</button>
         </div>
       </div>
-
-      {/* ── Tutorial overlay ── */}
-      {tutorialStep !== null && (
-        <div className="tutorial-overlay" onClick={() => setTutorialStep(null)}>
-          <div className="tutorial-box" onClick={e => e.stopPropagation()}>
-            <div className="tutorial-progress">
-              {TUTORIAL_STEPS.map((_, i) => (
-                <div key={i} className={`tut-dot ${i === tutorialStep ? "tut-dot-active" : i < tutorialStep ? "tut-dot-done" : ""}`} onClick={() => setTutorialStep(i)} />
-              ))}
-            </div>
-            <div className="tutorial-icon">{TUTORIAL_STEPS[tutorialStep].icon}</div>
-            <div className="tutorial-title">{TUTORIAL_STEPS[tutorialStep].title}</div>
-            <div className="tutorial-desc">{TUTORIAL_STEPS[tutorialStep].desc}</div>
-            <div className="tutorial-nav">
-              <button className="tut-btn tut-prev" onClick={() => setTutorialStep(s => Math.max(0, s - 1))} disabled={tutorialStep === 0}>← Prev</button>
-              <span className="tut-counter">{tutorialStep + 1} / {TUTORIAL_STEPS.length}</span>
-              {tutorialStep < TUTORIAL_STEPS.length - 1
-                ? <button className="tut-btn tut-next" onClick={() => setTutorialStep(s => s + 1)}>Next →</button>
-                : <button className="tut-btn tut-next tut-finish" onClick={() => setTutorialStep(null)}>Let's Play! 🎮</button>
-              }
-            </div>
-            <button className="tut-close" onClick={() => setTutorialStep(null)}>✕</button>
-          </div>
-        </div>
-      )}
 
       {/* ── Rulebook popup ── */}
       {showRulebook && (
@@ -515,10 +464,11 @@ function Lobby({ onJoin }) {
 }
 
 // ─── Waiting Room ─────────────────────────────────────────────────────────────
-function WaitingRoom({ roomId, myName, isHost, onGameStart }) {
+function WaitingRoom({ roomId, myName, isHost, onGameStart, isTutorial }) {
   const [room, setRoom] = useState(null);
   const [ready, setReady] = useState({});
   const [kickConfirmLobby, setKickConfirmLobby] = useState(null);
+  const autoStartedRef = useRef(false);
 
   useEffect(() => {
     const unsub = roomListen(roomId, r => {
@@ -534,6 +484,15 @@ function WaitingRoom({ roomId, myName, isHost, onGameStart }) {
     const unsub = onValue(readyRef, snap => setReady(snap.exists() ? snap.val() : {}));
     return unsub;
   }, [roomId]);
+
+  // Auto-start for tutorial mode
+  useEffect(() => {
+    if (isTutorial && isHost && room && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      startGame();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTutorial, isHost, room]);
 
   const toggleReady = async () => {
     const isReady = ready[myName] !== true;
@@ -735,7 +694,7 @@ function TimerBorder({ pct, borderR = 10, sw = 3 }) {
 }
 
 // ─── Game Screen ──────────────────────────────────────────────────────────────
-function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }) {
+function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, isTutorial }) {
   const [gs, setGs] = useState(initialState);
   const [selected, setSelected] = useState([]);
   const [flashMsg, setFlashMsg] = useState("");
@@ -757,6 +716,11 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   const selOverrideRef = useRef(null); // drag sets explicit card index for doAction
   const [kickConfirm, setKickConfirm] = useState(null); // playerName pending kick confirm
   const emojiInputRef = useRef(null); // hidden input for native emoji keyboard
+  // ── Tutorial state ──
+  const [tutStep, setTutStep] = useState(null);
+  const [tutDropCount, setTutDropCount] = useState(0);
+  const tutTimerRef = useRef(null);
+  const prevPendingDrawRef = useRef(false);
   const { messages, sendMessage } = useChat(roomId);
   const { joined: voiceJoined, muted: voiceMuted, join: joinVoice, leave: leaveVoice,
           toggleMute: toggleVoiceMute, speakingUsers, voiceError } = useVoice(roomId, myName);
@@ -875,6 +839,48 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   }, [gs.turnStartedAt, gs.currentPlayerName, gs.roundOver, gs.gameOver]);
 
   const flash = (m) => { setFlashMsg(m); setTimeout(() => setFlashMsg(""), 3000); };
+
+  // ── Tutorial effects ──
+  useEffect(() => { if (isTutorial) setTutStep(0); }, [isTutorial]);
+
+  // Auto-advance timed steps
+  useEffect(() => {
+    if (tutStep === null) return;
+    const step = TUT_GAME_STEPS[tutStep];
+    if (!step || step.done || step.waitFor) return;
+    tutTimerRef.current = setTimeout(() => setTutStep(s => s + 1), step.auto);
+    return () => clearTimeout(tutTimerRef.current);
+  }, [tutStep]);
+
+  // Trigger: card selected
+  useEffect(() => {
+    if (tutStep === null) return;
+    if (TUT_GAME_STEPS[tutStep]?.waitFor === "select" && selected.length > 0) {
+      clearTimeout(tutTimerRef.current);
+      setTimeout(() => setTutStep(s => s + 1), 500);
+    }
+  }, [tutStep, selected]);
+
+  // Trigger: card dropped
+  useEffect(() => {
+    if (tutStep === null) return;
+    if (TUT_GAME_STEPS[tutStep]?.waitFor === "drop" && tutDropCount > 0) {
+      clearTimeout(tutTimerRef.current);
+      setTimeout(() => setTutStep(s => s + 1), 500);
+    }
+  }, [tutStep, tutDropCount]);
+
+  // Trigger: draw completed (pendingDraw goes true→false)
+  useEffect(() => {
+    if (tutStep === null) return;
+    const step = TUT_GAME_STEPS[tutStep];
+    if (step?.waitFor === "draw" && prevPendingDrawRef.current && !pendingDraw) {
+      clearTimeout(tutTimerRef.current);
+      setTimeout(() => setTutStep(s => s + 1), 500);
+    }
+    prevPendingDrawRef.current = pendingDraw;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingDraw]);
 
   const activePlayers = (gs.players || []).filter(p => !p.eliminated);
   const cpIdx = (gs.currentPlayer || 0) % Math.max(activePlayers.length, 1);
@@ -1004,7 +1010,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       r._awaitingDraw = myName; // flags that this player still needs to draw
       await roomSet(roomId, r);
       setSelected([]);
-      // pendingDraw is now derived from gs._awaitingDraw — no local state needed
+      if (isTutorial) setTutDropCount(c => c + 1);
     } else {
       // No draw needed — advance turn immediately
       r.currentPlayer = computeNext(curIdx, skipCount, aPlayers.length);
@@ -1015,6 +1021,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       r._pendingPlayer = null;
       await roomSet(roomId, r);
       setSelected([]);
+      if (isTutorial) setTutDropCount(c => c + 1);
     }
   };
 
@@ -1737,7 +1744,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       </div>
 
       {/* Opponents — 2-column grid on mobile, horizontal scroll on desktop */}
-      <div className="others-row">
+      <div className={`others-row ${tutStep !== null && TUT_GAME_STEPS[tutStep]?.target === "opp" ? "tut-focused" : ""}`}>
         {activePlayers.filter(p => p.name !== myName).map((p, i) => {
           const isCurrent = p.name === currentPlayerName;
           const oppHand = gs.hands?.[p.name] || [];
@@ -1773,7 +1780,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
       </div>
 
       {/* Table */}
-      <div className="table-center">
+      <div className={`table-center ${tutStep !== null && TUT_GAME_STEPS[tutStep]?.target === "table" ? "tut-focused" : ""}`}>
         {/* Current player indicator — above the pile box */}
         {!gs.roundOver && (
           <div className="current-turn-banner">
@@ -1905,7 +1912,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
                 <VoiceIndicator playerName={myName} speakingUsers={speakingUsers} voiceUsers={voiceUsers} />
                 {(() => { const myLives = 5 - (gs.afkCounts?.[myName] || 0); return <span className={`afk-badge ${myLives <= 1 ? "afk-danger" : myLives <= 2 ? "afk-warn" : ""}`}>❤️{myLives}</span>; })()}
               </div>
-              <div className="my-actions">
+              <div className={`my-actions ${tutStep !== null && TUT_GAME_STEPS[tutStep]?.target === "actions" ? "tut-focused" : ""}`}>
                 {/* Penalty button — always shown when 7-chain active and it's your turn */}
                 {isMyTurn && penaltyActive && (
                   <button className="act-btn penalty-btn" onClick={takePenalty}>
@@ -1998,7 +2005,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
               />
             </div>
 
-            <div className={`hand-row ${pendingDraw ? "hand-locked" : ""}`}>
+            <div className={`hand-row ${pendingDraw ? "hand-locked" : ""} ${tutStep !== null && TUT_GAME_STEPS[tutStep]?.target === "hand" ? "tut-focused" : ""}`}>
               {orderedHand.map((card, displayIdx) => {
                 const isSelected = selected.includes(displayIdx);
                 const canClash = !pendingDraw && isMyTurn && !penaltyActive && lastDropRank
@@ -2099,7 +2106,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
               const myIsCritical = myScorePct >= 90;
               const myIsDanger = myScorePct >= 75;
               return (
-                <div className="my-score-bar-track">
+                <div className={`my-score-bar-track ${tutStep !== null && TUT_GAME_STEPS[tutStep]?.target === "score-bar" ? "tut-focused" : ""}`}>
                   <div className={`opp-score-bar ${myIsCritical ? "bar-critical" : myIsDanger ? "bar-danger" : "bar-normal"}`} style={{ width: `${myScorePct}%` }} />
                 </div>
               );
@@ -2152,6 +2159,50 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
           </div>
         </div>
       )}
+
+      {/* ── In-game Tutorial overlay ── */}
+      {isTutorial && tutStep !== null && TUT_GAME_STEPS[tutStep] && (() => {
+        const step = TUT_GAME_STEPS[tutStep];
+        return (
+          <>
+            <div className="tut-game-overlay" />
+            <div className="tut-game-box">
+              <div className="tut-game-progress">
+                {TUT_GAME_STEPS.map((_, i) => (
+                  <div key={i} className={`tut-game-dot ${i === tutStep ? "tg-dot-active" : i < tutStep ? "tg-dot-done" : ""}`} />
+                ))}
+              </div>
+              <div className="tut-game-msg">{step.msg}</div>
+              <div className="tut-game-sub">{step.sub}</div>
+              {step.waitFor === "select" && isMyTurn && (
+                <div className="tut-action-hint tut-bounce">☝️ Tap a card below!</div>
+              )}
+              {step.waitFor === "select" && !isMyTurn && (
+                <div className="tut-action-hint">⏳ Waiting for your turn…</div>
+              )}
+              {step.waitFor === "drop" && isMyTurn && selected.length > 0 && (
+                <div className="tut-action-hint tut-bounce">👆 Tap the DROP button!</div>
+              )}
+              {step.waitFor === "drop" && (!isMyTurn || !selected.length) && (
+                <div className="tut-action-hint">⏳ Select a card, then tap DROP…</div>
+              )}
+              {step.waitFor === "draw" && pendingDraw && (
+                <div className="tut-action-hint tut-bounce">👆 Choose a draw source above!</div>
+              )}
+              {step.waitFor === "draw" && !pendingDraw && (
+                <div className="tut-action-hint">⏳ Drop a card first to unlock drawing…</div>
+              )}
+              {step.auto && !step.waitFor && !step.done && (
+                <button className="tut-game-skip" onClick={() => { clearTimeout(tutTimerRef.current); setTutStep(s => s + 1); }}>Skip →</button>
+              )}
+              {step.done && (
+                <button className="tut-game-done" onClick={() => setTutStep(null)}>Exit Tutorial 🏠</button>
+              )}
+              <div className="tut-game-counter">{tutStep + 1} / {TUT_GAME_STEPS.length}</div>
+            </div>
+          </>
+        );
+      })()}
 
       {/* ── Scoreboard Modal ── */}
       {showScoreBoard && (() => {
@@ -2379,8 +2430,10 @@ export default function App() {
   }, []);
   const [gameState, setGameState] = useState(null);
   const [showExitModal, setShowExitModal] = useState(false);
+  const [isTutorial, setIsTutorial] = useState(false);
 
-  const handleJoin = (code, name, host) => {
+  const handleJoin = (code, name, host, tutorial = false) => {
+    setIsTutorial(tutorial);
     localStorage.setItem("lc_session", JSON.stringify({ code, name, t: Date.now() }));
     setRoomId(code); setMyName(name); setIsHost(host); setPhase("waiting");
   };
@@ -2473,8 +2526,8 @@ export default function App() {
     <>
       <style>{CSS}</style>
       {phase === "lobby"   && <Lobby onJoin={handleJoin} />}
-      {phase === "waiting" && <WaitingRoom roomId={roomId} myName={myName} isHost={isHost} onGameStart={handleGameStart} />}
-      {phase === "game"    && <GameScreen roomId={roomId} myName={myName} initialState={gameState} isPremium={isPremium} setShowSubModal={setShowSubModal} />}
+      {phase === "waiting" && <WaitingRoom roomId={roomId} myName={myName} isHost={isHost} onGameStart={handleGameStart} isTutorial={isTutorial} />}
+      {phase === "game"    && <GameScreen roomId={roomId} myName={myName} initialState={gameState} isPremium={isPremium} setShowSubModal={setShowSubModal} isTutorial={isTutorial} />}
 
       {/* ── Exit Warning Modal ── */}
       {showExitModal && (
@@ -3099,6 +3152,29 @@ html,body{font-family:'Nunito',sans-serif;background:var(--bg);color:var(--cream
   .floating-reactions{right:8px;}
   .fr-emoji{font-size:24px;}
 }
+
+/* ── In-game Tutorial ── */
+.tut-game-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.0);pointer-events:none;z-index:490;}
+.tut-focused{position:relative;z-index:491;border-radius:14px;
+  box-shadow:0 0 0 4px rgba(212,168,67,0.9),0 0 0 100vmax rgba(0,0,0,0.72),0 0 24px 8px rgba(212,168,67,0.35);
+  animation:tut-ring 1.6s ease-in-out infinite;}
+@keyframes tut-ring{0%,100%{box-shadow:0 0 0 4px rgba(212,168,67,0.9),0 0 0 100vmax rgba(0,0,0,0.72),0 0 24px 8px rgba(212,168,67,0.35);}50%{box-shadow:0 0 0 7px rgba(212,168,67,0.6),0 0 0 100vmax rgba(0,0,0,0.72),0 0 32px 14px rgba(212,168,67,0.2);}}
+.tut-game-box{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:600;
+  background:linear-gradient(160deg,#0d2318,#081a10);border:1.5px solid var(--gold);
+  border-radius:18px;padding:16px 18px 12px;max-width:340px;width:calc(100% - 32px);
+  text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.85);}
+.tut-game-progress{display:flex;gap:4px;justify-content:center;margin-bottom:12px;flex-wrap:wrap;}
+.tut-game-dot{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,0.12);}
+.tg-dot-active{background:var(--gold);transform:scale(1.4);}
+.tg-dot-done{background:rgba(212,168,67,0.4);}
+.tut-game-msg{font-size:15px;font-weight:800;color:var(--gold);margin-bottom:6px;letter-spacing:0.2px;}
+.tut-game-sub{font-size:12px;color:rgba(240,235,224,0.8);line-height:1.6;margin-bottom:10px;}
+.tut-action-hint{font-size:13px;font-weight:800;color:#2ecc71;margin-bottom:10px;letter-spacing:0.3px;}
+.tut-bounce{animation:tut-blink 0.9s ease-in-out infinite alternate;}
+@keyframes tut-blink{from{opacity:0.6;transform:scale(0.95);}to{opacity:1;transform:scale(1.05);}}
+.tut-game-skip{background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);color:rgba(240,235,224,0.6);border-radius:8px;padding:7px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Nunito',sans-serif;margin-bottom:4px;}
+.tut-game-done{background:linear-gradient(135deg,#2ecc71,#27ae60);border:none;color:#fff;border-radius:10px;padding:10px 22px;font-size:13px;font-weight:800;cursor:pointer;font-family:'Nunito',sans-serif;margin-bottom:4px;}
+.tut-game-counter{font-size:10px;color:rgba(240,235,224,0.3);margin-top:4px;letter-spacing:0.5px;}
 
 /* ── Lobby extra buttons ── */
 .lobby-extra-btns{display:flex;gap:10px;margin-top:12px;}
