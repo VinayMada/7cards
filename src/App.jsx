@@ -289,6 +289,79 @@ function CardFace({ card, selected, onClick, small, faceDown, isJoker, isNew }) 
 }
 
 // ─── Lobby ────────────────────────────────────────────────────────────────────
+const TUTORIAL_STEPS = [
+  {
+    title: "Welcome to LowCard! 🃏",
+    desc: "LowCard is a fast-paced multiplayer card game. Your goal is simple — keep your hand score as LOW as possible and be the first to call SHOW.",
+    icon: "🃏",
+  },
+  {
+    title: "Card Values",
+    desc: "A = 1 pt · 2–9 = face value · 10, J, Q, K = 10 pts · Joker = 0 pts (the best card!). Lower your total hand score = better position.",
+    icon: "🔢",
+  },
+  {
+    title: "Your Turn — Drop a Card",
+    desc: "Each turn, tap a card to select it, then press DROP. You then draw one new card from either the draw pile or the discard pile. Choose wisely!",
+    icon: "👆",
+  },
+  {
+    title: "Multi-Select & Drop",
+    desc: "You can select multiple cards of the SAME rank and drop them all at once. Dropping more cards = drawing fewer cards = better hand management.",
+    icon: "✌️",
+  },
+  {
+    title: "Clash — Skip Drawing!",
+    desc: "If the last player dropped a 5, and you also have a 5 — you can CLASH! Drop your 5 without drawing any card. Great for dumping high-value cards fast.",
+    icon: "⚡",
+  },
+  {
+    title: "The 7 Chain ☠️",
+    desc: "Dropping a 7 starts a chain! The next player must drop their own 7s (extending the chain) OR tackle with 3+ same-rank cards, OR draw penalty cards (7-chain count × 2).",
+    icon: "7️⃣",
+  },
+  {
+    title: "Jack — Skip a Player!",
+    desc: "Dropping a J skips the next player's turn. Drop 2 Js to skip 2 players. The person who dropped the J is NEVER skipped by their own Jacks.",
+    icon: "🃏",
+  },
+  {
+    title: "Hit SHOW! 🎯",
+    desc: "When your hand score is 5 or below, you can call SHOW. Everyone else adds their hand score to their total. You add 0. Only call SHOW if you're confident you're the lowest!",
+    icon: "🎯",
+  },
+  {
+    title: "Scoring & Elimination",
+    desc: "After each round, everyone adds their hand score to their total. Reach the elimination limit and you're OUT. Last player standing wins the game!",
+    icon: "💀",
+  },
+  {
+    title: "Voice & Reactions",
+    desc: "Use the mic button to join voice chat and talk while you play. Tap 😄 to send emoji reactions. Chat is available at the bottom of your hand area.",
+    icon: "🎙️",
+  },
+  {
+    title: "You're Ready! 🏆",
+    desc: "Create a room, share the code with friends, and start playing. Good luck — may the lowest hand win!",
+    icon: "🏆",
+  },
+];
+
+const RULES = [
+  { heading: "Objective", body: "Have the lowest hand score when SHOW is called. The SHOW caller adds 0 to their total; everyone else adds their current hand score. Players are eliminated when they reach the max score. Last one standing wins." },
+  { heading: "Card Values", body: "Ace = 1 · 2–9 = face value · 10 / J / Q / K = 10 pts · Joker = 0 pts" },
+  { heading: "Turn Order", body: "Players take turns clockwise. On your turn: select one or more same-rank cards and drop them, then draw one card from either the draw pile or the discard pile." },
+  { heading: "Clash", body: "If the last dropped rank matches a card in your hand (not 7 or J), you may drop it as a CLASH — no draw required. Instant card dump!" },
+  { heading: "7 Chain", body: "Dropping a 7 creates a chain penalty. The next player must: (a) drop their 7s to extend the chain, (b) tackle with 3+ same-rank non-7 cards to clear it, or (c) draw (chain count × 2) cards and end the chain." },
+  { heading: "Jack Skip", body: "Each J dropped skips one player (not the dropper). Drop 2 Js = skip 2 players, etc. The dropper is never included in the skip count." },
+  { heading: "SHOW", body: "When your hand score is ≤ 5, you may call SHOW instead of dropping. If you have the lowest score, you gain 0 pts. If someone else is lower, you receive a 50-point penalty." },
+  { heading: "Drawing", body: "After dropping (non-clash, non-J, non-7 play), draw from: the face-down draw pile (random) OR the top card of the discard pile (if it's not a J or 7)." },
+  { heading: "Empty Hand", body: "If dropping empties your hand and no draw is needed (clash, J, 7, or 3+ drop), you automatically draw one card to stay in the round." },
+  { heading: "Bots", body: "Bot players are AI-controlled. The host can add bots to fill empty seats. Bots play automatically when it's their turn." },
+  { heading: "AFK / Timeout", body: "Each player has 60 seconds per turn. Missing turns consumes a life (❤️). Lose all 5 lives and you're removed from the game." },
+  { heading: "Rejoining", body: "If you disconnect, you can rejoin within 24 hours using the same name and room code. Your hand is preserved." },
+];
+
 function Lobby({ onJoin }) {
   const [name, setName] = useState("");
   const [mode, setMode] = useState("create");
@@ -298,6 +371,8 @@ function Lobby({ onJoin }) {
   const [maxScore, setMaxScore] = useState(200);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(false);
+  const [tutorialStep, setTutorialStep] = useState(null); // null = closed, 0..N = step index
+  const [showRulebook, setShowRulebook] = useState(false);
 
   const handleCreate = async () => {
     if (!name.trim()) return setErr("Enter your name");
@@ -385,7 +460,56 @@ function Lobby({ onJoin }) {
           </>
         )}
         <p className="lobby-hint">Share the room code with friends — works on any device!</p>
+        <div className="lobby-extra-btns">
+          <button className="lobby-extra-btn" onClick={() => setTutorialStep(0)}>📖 Start Tutorial</button>
+          <button className="lobby-extra-btn" onClick={() => setShowRulebook(true)}>📋 Rulebook</button>
+        </div>
       </div>
+
+      {/* ── Tutorial overlay ── */}
+      {tutorialStep !== null && (
+        <div className="tutorial-overlay" onClick={() => setTutorialStep(null)}>
+          <div className="tutorial-box" onClick={e => e.stopPropagation()}>
+            <div className="tutorial-progress">
+              {TUTORIAL_STEPS.map((_, i) => (
+                <div key={i} className={`tut-dot ${i === tutorialStep ? "tut-dot-active" : i < tutorialStep ? "tut-dot-done" : ""}`} onClick={() => setTutorialStep(i)} />
+              ))}
+            </div>
+            <div className="tutorial-icon">{TUTORIAL_STEPS[tutorialStep].icon}</div>
+            <div className="tutorial-title">{TUTORIAL_STEPS[tutorialStep].title}</div>
+            <div className="tutorial-desc">{TUTORIAL_STEPS[tutorialStep].desc}</div>
+            <div className="tutorial-nav">
+              <button className="tut-btn tut-prev" onClick={() => setTutorialStep(s => Math.max(0, s - 1))} disabled={tutorialStep === 0}>← Prev</button>
+              <span className="tut-counter">{tutorialStep + 1} / {TUTORIAL_STEPS.length}</span>
+              {tutorialStep < TUTORIAL_STEPS.length - 1
+                ? <button className="tut-btn tut-next" onClick={() => setTutorialStep(s => s + 1)}>Next →</button>
+                : <button className="tut-btn tut-next tut-finish" onClick={() => setTutorialStep(null)}>Let's Play! 🎮</button>
+              }
+            </div>
+            <button className="tut-close" onClick={() => setTutorialStep(null)}>✕</button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Rulebook popup ── */}
+      {showRulebook && (
+        <div className="tutorial-overlay" onClick={() => setShowRulebook(false)}>
+          <div className="rulebook-box" onClick={e => e.stopPropagation()}>
+            <div className="rulebook-header">
+              <span className="rulebook-title">📋 Rulebook</span>
+              <button className="tut-close" style={{position:"static"}} onClick={() => setShowRulebook(false)}>✕</button>
+            </div>
+            <div className="rulebook-scroll">
+              {RULES.map((r, i) => (
+                <div key={i} className="rule-item">
+                  <div className="rule-heading">{r.heading}</div>
+                  <div className="rule-body">{r.body}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -628,6 +752,9 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   const prevHandIdsRef = useRef(new Set()); // tracks card IDs for deal animation
   const prevPlayerRef = useRef(null); // tracks currentPlayerName for your-turn sound
   const prevPenaltyRef = useRef(0); // tracks sevenPenalty for chain sound
+  const [dragActive, setDragActive] = useState(null); // {idx, dy}
+  const dragStateRef = useRef(null); // {idx, startY, startX, moved}
+  const selOverrideRef = useRef(null); // drag sets explicit card index for doAction
   const [kickConfirm, setKickConfirm] = useState(null); // playerName pending kick confirm
   const emojiInputRef = useRef(null); // hidden input for native emoji keyboard
   const { messages, sendMessage } = useChat(roomId);
@@ -796,7 +923,8 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
   // Phase 1: Drop the cards. If a draw is needed, pause and let player choose source.
   // Phase 2 (drawFromPile / drawFromDiscard): complete the turn.
   const doAction = async () => {
-    const sel = selected;
+    const sel = selOverrideRef.current ?? selected;
+    selOverrideRef.current = null;
     if (!isMyTurn || sel.length === 0 || gs.roundOver) return;
     const r = await roomGet(roomId);
     if (!r || r.roundOver) return;
@@ -1677,7 +1805,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
             </div>
           </div>
           {/* Discard pile — shows top card; during pendingDraw highlights previous player's card */}
-          <div className="felt-group">
+          <div className={`felt-group ${dragActive && dragActive.dy < -70 ? "felt-drop-active" : ""}`}>
             <div className="felt-label">
               DISCARD {isMyTurn && lastDropRank && !penaltyActive && !pendingDraw ? <span className="clash-badge">⚡ CLASH</span> : ""}
             </div>
@@ -1876,15 +2004,56 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
                 const canClash = !pendingDraw && isMyTurn && !penaltyActive && lastDropRank
                   && card.rank === lastDropRank && card.rank !== "7" && card.rank !== "J";
                 const canCounter = !pendingDraw && isMyTurn && penaltyActive && card.rank === "7";
+                const isDragging = dragActive?.idx === displayIdx;
+                const dragDy = isDragging ? Math.max(dragActive.dy, -120) : 0;
+                const isReadyToDrop = isDragging && dragActive.dy < -70;
                 return (
                   <div
                     key={card.id}
-                    className={`card-wrap ${canClash ? "clash-highlight" : ""} ${canCounter ? "counter-highlight" : ""}`}
+                    className={`card-wrap ${canClash ? "clash-highlight" : ""} ${canCounter ? "counter-highlight" : ""} ${isDragging ? "card-drag-lift" : ""} ${isReadyToDrop ? "card-drag-ready" : ""}`}
                     style={{
-                      transform: isSelected ? "translateY(-8px)" : "none",
-                      zIndex: isSelected ? orderedHand.length + 10 : displayIdx + 1,
-                      transition: "transform 0.15s ease",
+                      transform: isDragging
+                        ? `translateY(${dragDy}px) scale(1.08)`
+                        : isSelected ? "translateY(-8px)" : "none",
+                      zIndex: isDragging ? orderedHand.length + 20 : isSelected ? orderedHand.length + 10 : displayIdx + 1,
+                      transition: isDragging ? "none" : "transform 0.15s ease",
                     }}
+                    onTouchStart={isMyTurn && !pendingDraw ? (e) => {
+                      const t = e.touches[0];
+                      dragStateRef.current = { idx: displayIdx, startY: t.clientY, startX: t.clientX, moved: false };
+                    } : undefined}
+                    onTouchMove={isMyTurn && !pendingDraw ? (e) => {
+                      const d = dragStateRef.current;
+                      if (!d || d.idx !== displayIdx) return;
+                      const t = e.touches[0];
+                      const dy = t.clientY - d.startY;
+                      const dx = Math.abs(t.clientX - d.startX);
+                      if (dy < -20 && dx < 60) {
+                        e.preventDefault();
+                        d.moved = true;
+                        setDragActive({ idx: displayIdx, dy });
+                      } else if (dy > 10) {
+                        dragStateRef.current = null;
+                        setDragActive(null);
+                      }
+                    } : undefined}
+                    onTouchEnd={isMyTurn && !pendingDraw ? (e) => {
+                      const d = dragStateRef.current;
+                      const da = dragActive;
+                      dragStateRef.current = null;
+                      setDragActive(null);
+                      if (d?.moved && da && da.idx === displayIdx && da.dy < -70) {
+                        // Drag committed — drop this card
+                        e.preventDefault();
+                        selOverrideRef.current = [displayIdx];
+                        doAction();
+                      } else if (!d?.moved) {
+                        // Pure tap — select/deselect, block synthetic click
+                        e.preventDefault();
+                        toggleSelect(displayIdx);
+                      }
+                      // else: drag started but not far enough — no action, let it cancel
+                    } : undefined}
                     onClick={isMyTurn && !pendingDraw ? () => toggleSelect(displayIdx) : undefined}
                   >
                     <CardFace
@@ -1894,8 +2063,9 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal }
                       isJoker={card.rank === jokerRank}
                       isNew={newCardIds.has(card.id)}
                     />
-                    {canClash && <span className="card-tip clash-tip">⚡</span>}
-                    {canCounter && <span className="card-tip counter-tip">🛡</span>}
+                    {isReadyToDrop && <div className="drag-drop-hint">Release!</div>}
+                    {canClash && !isDragging && <span className="card-tip clash-tip">⚡</span>}
+                    {canCounter && !isDragging && <span className="card-tip counter-tip">🛡</span>}
                   </div>
                 );
               })}
@@ -2929,6 +3099,40 @@ html,body{font-family:'Nunito',sans-serif;background:var(--bg);color:var(--cream
   .floating-reactions{right:8px;}
   .fr-emoji{font-size:24px;}
 }
+
+/* ── Lobby extra buttons ── */
+.lobby-extra-btns{display:flex;gap:10px;margin-top:12px;}
+.lobby-extra-btn{flex:1;padding:10px;border-radius:12px;border:1px solid rgba(212,168,67,0.3);background:rgba(212,168,67,0.07);color:var(--gold);font-size:12px;font-weight:700;cursor:pointer;font-family:'Nunito',sans-serif;letter-spacing:0.5px;transition:all 0.2s;}
+.lobby-extra-btn:hover{background:rgba(212,168,67,0.15);}
+
+/* ── Tutorial ── */
+.tutorial-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.75);display:flex;align-items:center;justify-content:center;z-index:3000;padding:16px;}
+.tutorial-box{background:linear-gradient(160deg,#0d2318,#081a10);border:1px solid rgba(212,168,67,0.35);border-radius:20px;padding:28px 24px 22px;max-width:340px;width:100%;position:relative;text-align:center;box-shadow:0 24px 64px rgba(0,0,0,0.7);}
+.tutorial-progress{display:flex;gap:5px;justify-content:center;margin-bottom:18px;flex-wrap:wrap;}
+.tut-dot{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,0.15);cursor:pointer;transition:all 0.2s;}
+.tut-dot-active{background:var(--gold);transform:scale(1.3);}
+.tut-dot-done{background:rgba(212,168,67,0.4);}
+.tutorial-icon{font-size:44px;margin-bottom:12px;line-height:1;}
+.tutorial-title{font-size:17px;font-weight:800;color:var(--gold);margin-bottom:10px;letter-spacing:0.3px;}
+.tutorial-desc{font-size:13px;color:rgba(240,235,224,0.85);line-height:1.6;margin-bottom:22px;}
+.tutorial-nav{display:flex;align-items:center;gap:10px;justify-content:space-between;}
+.tut-btn{padding:10px 18px;border-radius:10px;border:none;font-size:13px;font-weight:800;cursor:pointer;font-family:'Nunito',sans-serif;transition:all 0.2s;}
+.tut-prev{background:rgba(255,255,255,0.08);color:rgba(240,235,224,0.6);}
+.tut-prev:disabled{opacity:0.3;cursor:default;}
+.tut-next{background:linear-gradient(135deg,var(--gold),var(--gold2));color:#080f0d;}
+.tut-finish{background:linear-gradient(135deg,#2ecc71,#27ae60);color:#fff;}
+.tut-counter{font-size:11px;color:rgba(240,235,224,0.4);flex:1;text-align:center;}
+.tut-close{position:absolute;top:12px;right:14px;background:none;border:none;color:rgba(240,235,224,0.4);font-size:16px;cursor:pointer;line-height:1;padding:4px;}
+.tut-close:hover{color:rgba(240,235,224,0.8);}
+
+/* ── Rulebook ── */
+.rulebook-box{background:linear-gradient(160deg,#0d2318,#081a10);border:1px solid rgba(212,168,67,0.35);border-radius:20px;padding:0;max-width:360px;width:100%;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 24px 64px rgba(0,0,0,0.7);}
+.rulebook-header{display:flex;align-items:center;justify-content:space-between;padding:18px 20px 14px;border-bottom:1px solid rgba(212,168,67,0.15);}
+.rulebook-title{font-size:16px;font-weight:800;color:var(--gold);letter-spacing:0.5px;}
+.rulebook-scroll{overflow-y:auto;padding:12px 20px 20px;display:flex;flex-direction:column;gap:14px;}
+.rule-item{background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:12px 14px;}
+.rule-heading{font-size:12px;font-weight:800;color:var(--gold);text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;}
+.rule-body{font-size:12px;color:rgba(240,235,224,0.8);line-height:1.6;}
 
 /* ── My score bar ── */
 .my-score-bar-track{height:3px;background:rgba(255,255,255,0.08);border-radius:0 0 12px 12px;overflow:hidden;margin:6px -12px -10px;}
