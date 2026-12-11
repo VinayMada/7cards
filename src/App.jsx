@@ -4,6 +4,7 @@ import { ref, set, get, remove, onValue, off } from "firebase/database";
 import { AdMob, RewardAdPluginEvents } from "@capacitor-community/admob";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { Capacitor } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
 import { useChat, useVoice, ChatInline, VoiceMicButton, VoiceIndicator } from "./Chat";
 import { Haptics, ImpactStyle } from "@capacitor/haptics";
 
@@ -870,18 +871,6 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
     }
   }, [tutStep, tutDropCount]);
 
-  // Trigger: draw completed (pendingDraw goes true→false)
-  useEffect(() => {
-    if (tutStep === null) return;
-    const step = TUT_GAME_STEPS[tutStep];
-    if (step?.waitFor === "draw" && prevPendingDrawRef.current && !pendingDraw) {
-      clearTimeout(tutTimerRef.current);
-      setTimeout(() => setTutStep(s => s + 1), 500);
-    }
-    prevPendingDrawRef.current = pendingDraw;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingDraw]);
-
   const activePlayers = (gs.players || []).filter(p => !p.eliminated);
   const cpIdx = (gs.currentPlayer || 0) % Math.max(activePlayers.length, 1);
   const currentPlayerName = activePlayers[cpIdx]?.name;
@@ -899,6 +888,18 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
   // Derived from Firebase — true only when THIS player has dropped and must choose draw source
   const pendingDraw = gs._awaitingDraw === myName;
   const lastDropRank = gs.lastDropRank || null;
+
+  // Tutorial: draw trigger (needs pendingDraw, defined above)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (tutStep === null) return;
+    const step = TUT_GAME_STEPS[tutStep];
+    if (step?.waitFor === "draw" && prevPendingDrawRef.current && !pendingDraw) {
+      clearTimeout(tutTimerRef.current);
+      setTimeout(() => setTutStep(s => s + 1), 500);
+    }
+    prevPendingDrawRef.current = pendingDraw;
+  }, [pendingDraw]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // mustTakePenalty is true only if penalty > 0 AND it's your turn AND you have NOT selected cards yet
   // We keep it as a derived flag for the "take penalty" button, but card selection is always allowed on your turn
@@ -2509,6 +2510,23 @@ export default function App() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
+  }, [inActiveSession]);
+
+  // ── Android hardware back button (Capacitor) ──
+  useEffect(() => {
+    if (!IS_NATIVE) return;
+    let handle;
+    const setup = async () => {
+      handle = await CapacitorApp.addListener("backButton", ({ canGoBack }) => {
+        if (inActiveSession) {
+          setShowExitModal(true);
+        } else if (!canGoBack) {
+          CapacitorApp.exitApp();
+        }
+      });
+    };
+    setup();
+    return () => { handle?.remove(); };
   }, [inActiveSession]);
 
   const confirmExit = async () => {
