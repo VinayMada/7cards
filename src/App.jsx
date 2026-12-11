@@ -290,20 +290,38 @@ function CardFace({ card, selected, onClick, small, faceDown, isJoker, isNew }) 
 }
 
 // ─── Lobby ────────────────────────────────────────────────────────────────────
-// Tutorial steps for in-game interactive tutorial
+// Tutorial steps — scripted flow matching the fixed tutorial hand
 const TUT_GAME_STEPS = [
-  { msg: "Welcome to LowCard! 🃏", sub: "Let's play a quick practice round. Watch and follow along!", auto: 2800 },
-  { msg: "These are your cards", sub: "☝️ Tap any card to select it!", waitFor: "select", target: "hand" },
-  { msg: "Card selected!", sub: "👆 Now tap the DROP button to play it.", waitFor: "drop", target: "actions" },
-  { msg: "Great drop! Now draw", sub: "👆 Tap DRAW PILE or take the top DISCARD card.", waitFor: "draw", target: "table" },
-  { msg: "Perfect! That's one full turn ✅", sub: "Select → Drop → Draw. Repeat each turn!", auto: 3000 },
-  { msg: "Your opponent is here 👆", sub: "See their card count and score. Yours must stay lower!", auto: 3500, target: "opp" },
-  { msg: "Your score bar 📊", sub: "Green = safe · Yellow = warning · Red = danger! Keep it short.", auto: 3500, target: "score-bar" },
-  { msg: "⚡ Clash — free drop!", sub: "When ⚡ flashes, you have a matching rank. Drop it free, no drawing needed!", auto: 3500 },
-  { msg: "7️⃣ Seven chain", sub: "Drop a 7 to force opponents to draw. They must counter with 7s or tackle with 3+ same rank.", auto: 3500 },
-  { msg: "🃏 Jack Skip", sub: "Drop a J to skip the next player's turn. Stack Jacks to skip more!", auto: 3500 },
-  { msg: "🎯 Calling SHOW", sub: "When your count is 5 or less, hit SHOW to end the round!", auto: 3500 },
-  { msg: "🏆 Tutorial Complete!", sub: "You're ready! Exit and create a real room to play with friends.", done: true },
+  // 0
+  { msg: "Welcome to LowCard! 🃏", sub: "Your hand is fixed for this tutorial. Let's learn every feature step by step!", auto: 3000 },
+  // 1
+  { msg: "Your hand: 2 Jokers + A + 2 + 2 + 7 + Q", sub: "Jokers (10♠ 10♥) = 0 pts. Total = 22 pts. Goal: get it below 5!", auto: 3500, target: "hand" },
+  // 2 — drop Q
+  { msg: "Step 1 — Drop the Queen ♛", sub: "☝️ Tap the Q card to select it.", waitFor: "select", target: "hand" },
+  // 3
+  { msg: "Now tap DROP!", sub: "👆 Tap the DROP button to discard the Queen.", waitFor: "drop", target: "actions" },
+  // 4
+  { msg: "Now draw a card", sub: "👆 Tap DRAW PILE to draw your next card.", waitFor: "draw", target: "table" },
+  // 5
+  { msg: "You drew a Jack! 🃏", sub: "Dropping a J skips the next player's turn. No drawing needed after J!", auto: 3500 },
+  // 6 — drop J
+  { msg: "Step 2 — Drop the Jack!", sub: "☝️ Tap J to select it.", waitFor: "select", target: "hand" },
+  // 7
+  { msg: "Tap DROP!", sub: "👆 Drop the J — Bot's turn will be SKIPPED!", waitFor: "drop", target: "actions" },
+  // 8
+  { msg: "Bot's turn SKIPPED! ⏭️", sub: "No draw for J. Count = 12 pts. Now use the 7 to attack!", auto: 3500 },
+  // 9 — drop 7
+  { msg: "Step 3 — Drop the 7!", sub: "☝️ Tap the 7 card to select it.", waitFor: "select", target: "hand" },
+  // 10
+  { msg: "Tap DROP!", sub: "👆 Drop the 7 — Bot must draw 2 penalty cards!", waitFor: "drop", target: "actions" },
+  // 11
+  { msg: "7 Chain! Bot draws 2 cards 💀", sub: "Your count = 5 pts now! That's low enough to call SHOW!", auto: 4000, target: "opp" },
+  // 12 — show
+  { msg: "Hit SHOW! 🎯", sub: "Your count is 5 or less — tap HIT SHOW to end the round!", waitFor: "show", target: "actions" },
+  // 13
+  { msg: "Round over! Check the scoreboard 📊", sub: "You scored 0 pts for calling SHOW. Everyone else takes penalty points!", auto: 4000 },
+  // 14
+  { msg: "🏆 Tutorial Complete!", sub: "You know all the rules! Exit and create a real room to play with friends.", done: true },
 ];
 
 const RULES = [
@@ -350,16 +368,60 @@ function Lobby({ onJoin }) {
     if (!name.trim()) return setErr("Enter your name first to start the tutorial");
     setLoading(true); setErr("");
     const code = genRoomCode();
-    const room = {
-      code, host: name.trim(), maxPlayers: 2, numSets: 1, maxScore: 200,
+    const playerName = name.trim();
+    const botName = "Bot 1";
+    const jokerRank = "10"; // 10s are the joker (0 pts) for tutorial
+
+    // Fixed player hand: two 10s (jokers=0pts), A(1pt), 2+2(2pts each), 7(7pts), Q(10pts) → total 22
+    const playerHand = [
+      { suit: "♠", rank: "10", id: "10s_t" },
+      { suit: "♥", rank: "10", id: "10h_t" },
+      { suit: "♠", rank: "A",  id: "As_t"  },
+      { suit: "♥", rank: "2",  id: "2h_t"  },
+      { suit: "♦", rank: "2",  id: "2d_t"  },
+      { suit: "♣", rank: "7",  id: "7c_t"  },
+      { suit: "♠", rank: "Q",  id: "Qs_t"  },
+    ];
+    // Bot hand: harmless cards, no 7s, no Js
+    const botHand = [
+      { suit: "♥", rank: "5", id: "5h_t" },
+      { suit: "♣", rank: "6", id: "6c_t" },
+      { suit: "♦", rank: "8", id: "8d_t" },
+      { suit: "♥", rank: "9", id: "9h_t" },
+      { suit: "♣", rank: "K", id: "Kc_t" },
+      { suit: "♦", rank: "3", id: "3d_t" },
+      { suit: "♠", rank: "4", id: "4s_t" },
+    ];
+    // Draw pile: J on top so player draws it after dropping Q; filler cards below
+    const drawPile = [
+      { suit: "♠", rank: "J", id: "Js_t"  }, // ← player gets this after dropping Q
+      { suit: "♦", rank: "5", id: "5d_t"  },
+      { suit: "♣", rank: "9", id: "9c_t"  },
+      { suit: "♥", rank: "K", id: "Kh_t"  },
+      { suit: "♠", rank: "6", id: "6s_t"  },
+      { suit: "♦", rank: "4", id: "4d_t"  },
+      { suit: "♥", rank: "8", id: "8h_t"  },
+    ];
+
+    const gs = {
+      code, host: playerName, maxPlayers: 2, numSets: 1, maxScore: 200,
       players: [
-        { name: name.trim(), score: 0, eliminated: false },
-        { name: "Bot 1", score: 0, eliminated: false, isBot: true },
+        { name: playerName, score: 0, eliminated: false },
+        { name: botName,    score: 0, eliminated: false, isBot: true },
       ],
-      phase: "lobby", log: ["Tutorial room created."],
+      phase: "playing",
+      hands: { [playerName]: playerHand, [botName]: botHand },
+      drawPile, discardPile: [],
+      jokerRank, jokerSuit: "♠",
+      currentPlayer: 0, currentPlayerName: playerName,
+      roundStartPlayerIdx: 0, turnStartedAt: Date.now(),
+      sevenPenalty: 0, lastDropRank: null,
+      round: 1, showCaller: null, roundOver: false, gameOver: false, winner: null,
+      roundHistory: [], log: [`Tutorial started! 10 = Joker (0 pts) this round.`],
+      isTutorialGame: true, // flag for scripted bot behaviour
     };
-    await roomSet(code, room);
-    onJoin(code, name.trim(), true, true); // last param = isTutorial
+    await roomSet(code, gs);
+    onJoin(code, playerName, true, true);
     setLoading(false);
   };
 
@@ -720,8 +782,11 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
   // ── Tutorial state ──
   const [tutStep, setTutStep] = useState(null);
   const [tutDropCount, setTutDropCount] = useState(0);
+  const [tutSelectCount, setTutSelectCount] = useState(0);
   const tutTimerRef = useRef(null);
   const prevPendingDrawRef = useRef(false);
+  const tutExpectedDropRef = useRef(1);   // which tutDropCount triggers the current drop step
+  const tutExpectedSelectRef = useRef(1); // which tutSelectCount triggers the current select step
   const { messages, sendMessage } = useChat(roomId);
   const { joined: voiceJoined, muted: voiceMuted, join: joinVoice, leave: leaveVoice,
           toggleMute: toggleVoiceMute, speakingUsers, voiceError } = useVoice(roomId, myName);
@@ -844,30 +909,35 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
   // ── Tutorial effects ──
   useEffect(() => { if (isTutorial) setTutStep(0); }, [isTutorial]);
 
-  // Auto-advance timed steps
+  // When entering a new step — set expected counters so multi-step triggers don't double-fire
   useEffect(() => {
     if (tutStep === null) return;
     const step = TUT_GAME_STEPS[tutStep];
-    if (!step || step.done || step.waitFor) return;
-    tutTimerRef.current = setTimeout(() => setTutStep(s => s + 1), step.auto);
-    return () => clearTimeout(tutTimerRef.current);
+    if (!step) return;
+    if (step.waitFor === "drop")   tutExpectedDropRef.current   = tutDropCount + 1;
+    if (step.waitFor === "select") tutExpectedSelectRef.current = tutSelectCount + 1;
+    if (step.auto && !step.waitFor && !step.done) {
+      tutTimerRef.current = setTimeout(() => setTutStep(s => s + 1), step.auto);
+      return () => clearTimeout(tutTimerRef.current);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tutStep]);
 
-  // Trigger: card selected
+  // Trigger: card selected (uses expected counter to avoid early firing)
   useEffect(() => {
     if (tutStep === null) return;
-    if (TUT_GAME_STEPS[tutStep]?.waitFor === "select" && selected.length > 0) {
+    if (TUT_GAME_STEPS[tutStep]?.waitFor === "select" && tutSelectCount >= tutExpectedSelectRef.current) {
       clearTimeout(tutTimerRef.current);
-      setTimeout(() => setTutStep(s => s + 1), 500);
+      setTimeout(() => setTutStep(s => s + 1), 400);
     }
-  }, [tutStep, selected]);
+  }, [tutStep, tutSelectCount]);
 
   // Trigger: card dropped
   useEffect(() => {
     if (tutStep === null) return;
-    if (TUT_GAME_STEPS[tutStep]?.waitFor === "drop" && tutDropCount > 0) {
+    if (TUT_GAME_STEPS[tutStep]?.waitFor === "drop" && tutDropCount >= tutExpectedDropRef.current) {
       clearTimeout(tutTimerRef.current);
-      setTimeout(() => setTutStep(s => s + 1), 500);
+      setTimeout(() => setTutStep(s => s + 1), 400);
     }
   }, [tutStep, tutDropCount]);
 
@@ -890,7 +960,6 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
   const lastDropRank = gs.lastDropRank || null;
 
   // Tutorial: draw trigger (needs pendingDraw, defined above)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (tutStep === null) return;
     const step = TUT_GAME_STEPS[tutStep];
@@ -900,6 +969,15 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
     }
     prevPendingDrawRef.current = pendingDraw;
   }, [pendingDraw]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Tutorial: show trigger (round ended)
+  useEffect(() => {
+    if (tutStep === null) return;
+    if (TUT_GAME_STEPS[tutStep]?.waitFor === "show" && gs.roundOver) {
+      clearTimeout(tutTimerRef.current);
+      setTimeout(() => setTutStep(s => s + 1), 1500);
+    }
+  }, [tutStep, gs?.roundOver]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // mustTakePenalty is true only if penalty > 0 AND it's your turn AND you have NOT selected cards yet
   // We keep it as a derived flag for the "take penalty" button, but card selection is always allowed on your turn
@@ -913,6 +991,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
       if (prev.includes(idx)) return prev.filter(i => i !== idx);
       const allRanks = [...prev.map(i => orderedHand[i].rank), card.rank];
       if ([...new Set(allRanks)].length > 1) { flash("Select cards of the same rank only!"); return prev; }
+      if (isTutorial && prev.length === 0) setTutSelectCount(c => c + 1); // first card of a new selection
       return [...prev, idx];
     });
   };
@@ -1244,6 +1323,32 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
     const curIdx = r._pendingPlayer || 0;
     const aPlayers = r.players.filter(p => !p.eliminated);
     const hand = [...(r.hands[botName] || [])];
+
+    // ── Smart draw: take from discard if it completes a triple for 7-chain tackling ──
+    // The card the previous player dropped sits at discardPile[_droppedCount]
+    const prevCardIdx = r._droppedCount || 1;
+    const prevCard = (r.discardPile || [])[prevCardIdx];
+    const canTakeDiscard = prevCard && prevCard.rank !== "J" && prevCard.rank !== "7";
+    if (canTakeDiscard) {
+      const rankCount = hand.filter(c => c.rank === prevCard.rank).length;
+      const prevCardVal = prevCard.rank === r.jokerRank ? 0 : cardValue(prevCard.rank);
+      // Take from discard if: completing a triple (2 already in hand) OR card is low value (≤3) with 1 already in hand
+      const wantDiscard = rankCount >= 2 || (prevCardVal <= 3 && rankCount >= 1);
+      if (wantDiscard) {
+        const taken = r.discardPile.splice(prevCardIdx, 1)[0];
+        hand.push(taken);
+        r.hands[botName] = hand;
+        r.log = [`🤖 ${botName} took ${taken.rank}${taken.suit} from discard (smart pick)`, ...(r.log || []).slice(0, 14)];
+        r.currentPlayer = computeNext(curIdx, skipCount, aPlayers.length);
+        r.currentPlayerName = aPlayers[r.currentPlayer]?.name;
+        r.turnStartedAt = Date.now();
+        r._awaitingDraw = null; r._pendingSkip = null; r._pendingPlayer = null; r._droppedCount = null;
+        await roomSet(roomId, r);
+        return;
+      }
+    }
+
+    // Default: draw from the face-down pile
     reshuffleIfNeeded(r);
     if (r.drawPile.length > 0) hand.push(r.drawPile.shift());
     r.hands[botName] = hand;
@@ -1267,6 +1372,40 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
     const curIdx = r.currentPlayer % Math.max(aPlayers.length, 1);
     let skipCount = 0;
     const personality = getBotPersonality(botName);
+
+    // ── Scripted tutorial bot — no AI, deterministic simple moves ──
+    if (r.isTutorialGame) {
+      const finalizeTutBot = async () => {
+        r.currentPlayer = computeNext(curIdx, 0, aPlayers.length);
+        r.currentPlayerName = aPlayers[r.currentPlayer]?.name;
+        r.turnStartedAt = Date.now();
+        r._awaitingDraw = null; r._pendingSkip = null; r._pendingPlayer = null; r._droppedCount = null;
+        await roomSet(roomId, r);
+      };
+      // If 7-chain: always take the penalty draw (never counter, so user sees the mechanic)
+      if ((r.sevenPenalty || 0) > 0) {
+        const pen = r.sevenPenalty * 2;
+        reshuffleIfNeeded(r);
+        for (let i = 0; i < pen && r.drawPile.length > 0; i++) { hand.push(r.drawPile.shift()); reshuffleIfNeeded(r); }
+        r.sevenPenalty = 0; r.lastDropRank = null; r.hands[botName] = hand;
+        r.log = [`🤖 ${botName} drew ${pen} penalty cards 💀`, ...(r.log || []).slice(0, 14)];
+        await finalizeTutBot(); return;
+      }
+      // Otherwise drop the highest-value card (not 7) + draw immediately in one step
+      const candidates = hand.filter(c => c.rank !== "7").sort((a, b) => cardValue(b.rank) - cardValue(a.rank));
+      const toDrop = candidates[0] || hand[0];
+      hand.splice(hand.findIndex(c => c.id === toDrop.id), 1);
+      r.discardPile = [toDrop, ...(r.discardPile || [])];
+      r.lastDropRank = toDrop.rank; r._droppedCount = 1;
+      reshuffleIfNeeded(r);
+      if (r.drawPile.length > 0) hand.push(r.drawPile.shift());
+      r.hands[botName] = hand;
+      r.log = [`🤖 ${botName} dropped ${toDrop.rank}${toDrop.suit}`, ...(r.log || []).slice(0, 14)];
+      await finalizeTutBot(); return;
+    }
+
+    // eslint-disable-next-line no-unused-vars
+    void personality;
 
     // Shared helper: advance turn and persist to Firebase
     // fromAI=true appends ✨ to the latest log entry so players can see AI was used
@@ -1299,6 +1438,7 @@ function GameScreen({ roomId, myName, initialState, isPremium, setShowSubModal, 
           opponents,
           myTotalScore: r.players.find(p => p.name === botName)?.score || 0,
           maxScore: r.maxScore || 25,
+          discardTopRank: (r.discardPile || [])[0]?.rank || null,
         }),
         signal: ctrl.signal,
       });
@@ -2436,7 +2576,16 @@ export default function App() {
   const handleJoin = (code, name, host, tutorial = false) => {
     setIsTutorial(tutorial);
     localStorage.setItem("lc_session", JSON.stringify({ code, name, t: Date.now() }));
-    setRoomId(code); setMyName(name); setIsHost(host); setPhase("waiting");
+    setRoomId(code); setMyName(name); setIsHost(host);
+    if (tutorial) {
+      // Tutorial room is already in phase "playing" — go straight to game
+      roomGet(code).then(r => {
+        if (r?.phase === "playing") { setGameState(r); setPhase("game"); }
+        else setPhase("waiting");
+      });
+    } else {
+      setPhase("waiting");
+    }
   };
   const handleGameStart = (gs) => { setGameState(gs); setPhase("game"); };
 

@@ -53,9 +53,12 @@ module.exports = async function handler(req, res) {
     });
   } else {
     if (myScore <= 5) {
+      const noOneLow = opponents.every(o => o.handSize >= 2);
       actions.push({
         action: "show",
-        desc: "Call Show — declare your hand is the lowest. Everyone else adds their hand score to their total; you add 0. Only safe if you're genuinely the lowest.",
+        desc: noOneLow
+          ? `CALL SHOW NOW — score is ${myScore}pts and no opponent has fewer than 2 cards. This is the optimal aggressive move.`
+          : `Consider Show — score is ${myScore}pts but an opponent has only ${minOppCards} card(s), so they may call first.`,
       });
     }
     if (lastDropRank && lastDropRank !== "7" && lastDropRank !== "J") {
@@ -87,47 +90,74 @@ module.exports = async function handler(req, res) {
     ? opponents.map(o => `  ${o.name}: ${o.handSize} cards in hand, ${o.score}/${maxScore}pts accumulated`).join("\n")
     : "  (no other active players)";
 
+  // Info about the top discard card for draw strategy hints
+  const { discardTopRank, discardTopValue } = req.body || {};
+  const discardHint = discardTopRank && discardTopRank !== "J" && discardTopRank !== "7"
+    ? (() => {
+        const rankCount = hand.filter(c => c.rank === discardTopRank).length;
+        const val = discardTopRank === jokerRank ? 0 : cardValue(discardTopRank);
+        if (rankCount >= 2) return `NOTE: Top discard is ${discardTopRank}(${val}pts) — you already have ${rankCount} of them. After dropping, taking it from discard would give you a triple (useful for tackling 7-chains).`;
+        if (val <= 3 && rankCount >= 1) return `NOTE: Top discard is ${discardTopRank}(${val}pts) — low value and you have one already. Consider dropping a high card, then picking it up.`;
+        return "";
+      })()
+    : "";
+
   const actionsDisplay = actions
     .map((a, i) => `  ${i + 1}. action="${a.action}"${a.rank ? ` rank="${a.rank}"` : ""}${a.cards ? ` cards=${JSON.stringify(a.cards)}` : ""} — ${a.desc}`)
     .join("\n");
 
-  const prompt = `You are playing LowCard, a competitive multiplayer card game. Choose the optimal move.
+  // Aggressive show logic helpers
+  const minOppCards = opponents.length ? Math.min(...opponents.map(o => o.handSize)) : 99;
+  const maxOppScore = opponents.length ? Math.max(...opponents.map(o => o.score)) : 0;
+  const shouldShowNow = myScore <= 5 && minOppCards >= 2; // no opponent is about to call show themselves
+  const showUrgent   = myScore <= 3 && minOppCards >= 2;
+  const showRisky    = myScore <= 5 && minOppCards === 1; // opponent has 1 card — risky but possible
+
+  const prompt = `You are an AGGRESSIVE LowCard bot. Your only goal is to WIN — call Show fast, dump high cards relentlessly, and punish opponents.
 
 GAME RULES:
-- Goal: have the LOWEST hand score when Show is called. Show caller adds 0 to their score; everyone else adds their current hand total.
+- Goal: have the LOWEST hand score when Show is called. Show caller adds 0; everyone else adds their hand total to their game score.
 - Card values: A=1, 2–9=face value, 10/J/Q/K=10pts, Joker(${jokerRank || "none"})=0pts.
 - Normal turn: drop one card, draw one from the pile.
-- 7 starts a chain: next player must drop 7s (extend chain) or tackle with 3+ same rank, or draw penalty cards.
-- J skips the next player.
-- Clash: drop same rank as last dropped card — no draw needed, great for dumping high cards fast.
-- Call Show only when confident you have the lowest hand.
+- 7-chain: next player must drop 7s (extend) or tackle with 3+ same rank, or draw penalty cards (chain × 2).
+- J skips the next player — good for disrupting opponents about to call Show.
+- Clash: drop same rank as last dropped card — no draw needed. Use aggressively to dump high cards.
+- Show: declare your hand is lowest. You score 0; everyone else takes their hand total. Call it fast and early.
 
 YOUR STATE:
   Hand: ${handDisplay}
   Hand score: ${myScore}pts
   Game score: ${myTotalScore}/${maxScore}pts (eliminated at ${maxScore})
-  7-chain penalty pending: ${sevenPenalty > 0 ? `YES — draw ${sevenPenalty * 2} cards if you can't counter` : "none"}
+  7-chain penalty pending: ${sevenPenalty > 0 ? `YES — must counter or draw ${sevenPenalty * 2} cards` : "none"}
   Last dropped rank: ${lastDropRank || "none"}
   Joker rank (0pts): ${jokerRank || "none"}
 
 OPPONENTS:
 ${opponentsDisplay}
-
-STRATEGY TIPS:
-- Keep pairs/triples: they let you tackle future 7-chains.
-- Never drop your joker voluntarily (it's worth 0pts).
-- If an opponent has 1–2 cards, they may call Show soon — play urgently.
-- Forwarding 7s is usually better than taking the penalty, unless your score is very low.
-- Call Show only if you're sure you're the lowest — otherwise you hand points to others for free.
+  Lowest opponent card count: ${minOppCards} cards
+  Highest opponent accumulated score: ${maxOppScore}pts
+${discardHint ? `\nDISCARD OPPORTUNITY:\n  ${discardHint}` : ""}
+AGGRESSIVE STRATEGY — follow these rules strictly in priority order:
+1. SHOW IMMEDIATELY if hand score ≤ 5 AND no opponent has fewer than 2 cards. ${shouldShowNow ? "→ YOU MUST CALL SHOW NOW." : ""}
+2. SHOW if hand score ≤ 3 regardless of opponent card counts. ${showUrgent ? "→ CALL SHOW NOW — score is very low." : ""}
+3. If hand score ≤ 5 and an opponent has only 1 card, consider Show — they may call before you. ${showRisky ? "→ Strongly consider Show." : ""}
+4. Always drop the HIGHEST value card you can (10/J/Q/K first). Never hold onto high cards hoping for better.
+5. Use Clash aggressively — free card dump without drawing.
+6. On 7-chain: forward your 7s if you have them. Tackle with 3+ same rank if possible. Take penalty only as last resort.
+7. Use J to skip an opponent who has very few cards (1–2) — delay their Show.
+8. NEVER voluntarily drop your Joker (${jokerRank || "none"} = 0pts). It is your best card.
+9. Drop pairs together when possible — removing 2 high cards at once is better than 1.
 
 AVAILABLE ACTIONS:
 ${actionsDisplay}
 
-Respond with ONLY a JSON object on one line. For action "drop", include "card" (e.g. "K♠"). For action "tackle", include "rank". No explanation text outside the JSON.
+Respond with ONLY a JSON object on one line. No text outside the JSON.
 Examples:
-  {"action":"drop","card":"Q♥","reason":"dumping highest single card"}
-  {"action":"show","reason":"score is 1 and opponents have large hands"}
-  {"action":"tackle","rank":"9","reason":"tackle clears 7-chain and draws 1"}`;
+  {"action":"show","reason":"score 4, no opponent has fewer than 2 cards"}
+  {"action":"drop","card":"K♠","reason":"dumping highest card aggressively"}
+  {"action":"clash","reason":"free dump of high card without drawing"}
+  {"action":"forward_sevens","reason":"chain is dangerous, forward all 7s"}
+  {"action":"tackle","rank":"9","reason":"tackle clears 7-chain with triple 9s"}`;
 
   try {
     const groqRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
